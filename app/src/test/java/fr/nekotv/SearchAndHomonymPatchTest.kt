@@ -1,0 +1,158 @@
+package fr.nekotv
+
+import android.app.Application
+import android.content.Context
+import com.streamflixreborn.streamflix.StreamFlixApp
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class SearchAndHomonymPatchTest {
+    private lateinit var store: LibraryStore
+
+    @Before
+    fun setUp() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("tvsama_library", 0).edit().clear().commit()
+        val app = StreamFlixApp()
+        ReflectionHelpers.callInstanceMethod<Void>(
+            app, "attach",
+            ReflectionHelpers.ClassParameter.from(Context::class.java, context)
+        )
+        StreamFlixApp::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, app)
+        com.streamflixreborn.streamflix.utils.UserPreferences.setup(app)
+        store = LibraryStore(context)
+    }
+
+    // --- Bug 1: Search history pollution ---
+
+    @Test
+    fun typingLetterByLetterDoesNotSavePrefixesAndExplicitSubmitSavesOnce() {
+        val typed = listOf("s", "sc", "scr", "scro", "scroo", "scroog", "scrooge")
+        // Debounce / typing path must not record anything into LibraryStore
+        typed.forEach { partial ->
+            assertFalse("Typing '$partial' must not trigger history save", SearchHistoryPolicy.shouldSaveOnTyping(partial))
+        }
+        assertTrue(store.searches().isEmpty())
+        store.rememberSearch("scrooge")
+        assertEquals(listOf("scrooge"), store.searches())
+    }
+
+    @Test
+    fun strictPrefixIsAbsorbedByCompletedSearch() {
+        store.rememberSearch("scro")
+        assertEquals(listOf("scro"), store.searches())
+        store.rememberSearch("scrooge")
+        assertEquals(listOf("scrooge"), store.searches())
+    }
+
+    @Test
+    fun normalizedDuplicatesMoveToTopWithoutCreatingDuplicates() {
+        store.rememberSearch("Scrooge")
+        store.rememberSearch("Naruto")
+        store.rememberSearch("  scrooge  ")
+        assertEquals(listOf("scrooge", "Naruto"), store.searches())
+
+        store.rememberSearch("Été 2026")
+        store.rememberSearch("ete 2026")
+        assertEquals(listOf("ete 2026", "scrooge", "Naruto"), store.searches())
+    }
+
+    @Test
+    fun migrationRemovesStrictPrefixesAndTooShortEntriesFromStoredHistory() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("tvsama_library", 0)
+        val polluted = JSONArray(
+            listOf("s", "sc", "scr", "scrooge", "!", "a", "nar", "naruto")
+                .map { JSONObject().put("query", it) }
+        )
+        prefs.edit().putString("searches", polluted.toString()).remove("searches_migrated_v1").commit()
+
+        val migrated = LibraryStore(RuntimeEnvironment.getApplication()).searches()
+        assertEquals(listOf("scrooge", "naruto"), migrated)
+    }
+
+    @Test
+    fun invalidAndEmptyResultQueriesAreRejectedAndLimitIsConfigurable() {
+        store.rememberSearch("a")
+        store.rememberSearch("   ")
+        store.rememberSearch("!!!")
+        store.rememberSearch("scrooge", hasResults = false)
+        assertTrue(store.searches().isEmpty())
+
+        repeat(15) { idx ->
+            store.rememberSearch("Requête $idx", maxEntries = 10)
+        }
+        assertEquals(10, store.searches().size)
+        store.removeSearch("Requête 14")
+        assertEquals(9, store.searches().size)
+        store.clearSearches()
+        assertTrue(store.searches().isEmpty())
+    }
+
+    // --- Bug 2: Homonyms & remakes confused ---
+
+    @Test
+    fun scroogeRemakesAndConflictingExternalIdsNeverMergeAndAllRemainDistinct() {
+        val s1951 = Anime("Scrooge", "Film", emptyList(), "id-1951", year = 1951, provider = "P1", tmdbId = 1002, imdbId = "tt0044008", popularity = 70.0)
+        val s1970 = Anime("Scrooge", "Film", emptyList(), "id-1970", year = 1970, provider = "P1", tmdbId = 1001, imdbId = "tt0066344", popularity = 80.0)
+        val s2022 = Anime("Scrooge: A Christmas Carol", "Film", emptyList(), "id-2022", year = 2022, provider = "P1", tmdbId = 1003, imdbId = "tt20917338", popularity = 95.0)
+        val s2026 = Anime("Scrooge", "Film", emptyList(), "id-2026", year = 2026, provider = "P1", tmdbId = 1004, imdbId = "tt9999999", popularity = 15.0)
+        val sameYearDifferentTmdb = Anime("Scrooge", "Film", emptyList(), "id-other-2026", year = 2026, provider = "P2", tmdbId = 2004, imdbId = "tt8888888", popularity = 5.0)
+
+        val merged = CatalogIdentity.merge(listOf(s1951, s1970, s2022, s2026, sameYearDifferentTmdb))
+        assertEquals(5, merged.size)
+
+        // appendStable must also never merge items with differing external IDs even when year & title match
+        val stable = CatalogIdentity.appendStable(listOf(s2026), listOf(sameYearDifferentTmdb))
+        assertEquals(2, stable.size)
+
+        // Without external IDs, same title with years > 1 apart never merges, whereas ±1 tolerates provider drift
+        val aNoId = Anime("Scrooge", "Film", emptyList(), "no-id-2026", year = 2026, provider = "P1")
+        val bNoIdNear = Anime("Scrooge", "Film", emptyList(), "no-id-2025", year = 2025, provider = "P2")
+        val cNoIdFar = Anime("Scrooge", "Film", emptyList(), "no-id-1970", year = 1970, provider = "P3")
+        val fuzzyMerged = CatalogIdentity.merge(listOf(aNoId, bNoIdNear, cNoIdFar))
+        assertEquals(2, fuzzyMerged.size)
+    }
+
+    @Test
+    fun scrooge2026BeatsMorePopularScrooge1970WhenQueryIncludesYear() {
+        val s1970 = Anime("Scrooge", "Film", emptyList(), "id-1970", year = 1970, provider = "P1", tmdbId = 1001, popularity = 5000.0)
+        val s2022 = Anime("Scrooge: A Christmas Carol", "Film", emptyList(), "id-2022", year = 2022, provider = "P1", tmdbId = 1003, popularity = 8000.0)
+        val s2026 = Anime("Scrooge", "Film", emptyList(), "id-2026", year = 2026, provider = "P1", tmdbId = 1004, popularity = 5.0)
+
+        val ranked = Recommendations.rankSearchResults(listOf(s1970, s2022, s2026), "scrooge 2026")
+        assertEquals("id-2026", ranked.first().id)
+
+        val rankedCatalog = rankCatalogue(listOf(s1970, s2022, s2026), "scrooge 2026", mapOf(CatalogIdentity.title("Scrooge") to 5000.0))
+        assertEquals("id-2026", rankedCatalog.first().id)
+    }
+
+    @Test
+    fun sourceResolutionAndCacheKeysStrictlyIsolateHomonymsAndRemakes() {
+        val target2026 = Anime("Scrooge", "Film", emptyList(), "scrooge-slug", year = 2026, provider = "SourceA", tmdbId = 1004)
+        val wrong1970 = Anime("Scrooge", "Film", emptyList(), "scrooge-1970-slug", year = 1970, provider = "SourceB", tmdbId = 1001)
+        val wrongDifferentTmdbSameYear = Anime("Scrooge", "Film", emptyList(), "scrooge-other", year = 2026, provider = "SourceC", tmdbId = 9999)
+        val acceptable2026NoId = Anime("Scrooge", "Film", emptyList(), "scrooge-2026-b", year = 2026, provider = "SourceD")
+
+        val matched = relatedCatalogueMatches(target2026, listOf(wrong1970, wrongDifferentTmdbSameYear, acceptable2026NoId))
+        assertEquals(listOf("SourceD"), matched.map { it.provider })
+
+        val manager = StreamFlixProviderManager.getInstance()
+        val key1970 = manager.canonicalCacheKey(wrong1970.copy(id = "shared-slug"))
+        val key2026 = manager.canonicalCacheKey(target2026.copy(id = "shared-slug"))
+        assertNotEquals(key1970, key2026)
+
+        assertFalse(AdapterMatching.decide(target2026, AdapterMatching.Candidate("Scrooge", year = 1970, tag = "Film")).accepted)
+        assertTrue(AdapterMatching.decide(target2026, AdapterMatching.Candidate("Scrooge", year = 2025, tag = "Film")).accepted)
+        assertFalse(AdapterMatching.decide(target2026, AdapterMatching.Candidate("Scrooge", year = 2026, tag = "Film", tmdbId = 9999)).accepted)
+    }
+}

@@ -1,0 +1,5 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/tvsama_icon_background" />
+    <item android:drawable="@drawable/tvsama_witch" android:left="72dp" android:right="72dp" android:top="8dp" android:bottom="48dp" />
+    <item android:drawable="@drawable/tvsama_banner_wordmark" />
+</layer-list>
