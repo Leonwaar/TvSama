@@ -752,7 +752,7 @@ private fun TvSamaApp() {
     var pendingSearchSave by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(searchFieldFocused, query, catalogLoading, catalog, page) {
-        if (page == Page.SEARCH && !searchFieldFocused && query.isNotBlank() && !catalogLoading && catalog.isNotEmpty()) {
+        if (page == Page.SEARCH && !searchFieldFocused && SearchHistoryPolicy.isRecordable(query) && !catalogLoading && catalog.isNotEmpty()) {
             val settled = query
             delay(SearchHistoryPolicy.BLUR_SETTLE_MS)
             if (page == Page.SEARCH && !searchFieldFocused && query == settled && catalog.isNotEmpty()) {
@@ -1157,7 +1157,7 @@ private fun TvSamaApp() {
                                 items(displayedCards.distinctBy(::cardKey), key = ::cardKey, contentType = { "poster" }) { anime ->
                                     PosterCard(anime, cardModifier(anime), query = if (page == Page.SEARCH) query else "") {
                                         keyboard?.hide(); focusManager.clearFocus()
-                                        if (page == Page.SEARCH) {
+                                        if (page == Page.SEARCH && SearchHistoryPolicy.isRecordable(query)) {
                                             val recordedQuery = query.ifBlank { anime.displayTitle(language) }
                                             library.rememberSearch(recordedQuery, hasResults = true)
                                             recentSearches = library.searches()

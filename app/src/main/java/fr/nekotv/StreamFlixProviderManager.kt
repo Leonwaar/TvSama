@@ -170,9 +170,36 @@ class StreamFlixProviderManager private constructor() {
     private fun editionMatches(expected: Anime, loaded: Anime): Boolean {
         if (CatalogIdentity.haveConflictingExternalIds(expected, loaded)) return false
         if (CatalogIdentity.shareExternalId(expected, loaded)) return true
+        val isMovie = expected.tag == "Film" || loaded.tag == "Film"
         val expectedYear = CatalogIdentity.effectiveYear(expected)
         val loadedYear = CatalogIdentity.effectiveYear(loaded)
-        if (expectedYear != null && loadedYear != null && kotlin.math.abs(expectedYear - loadedYear) > 1) return false
+        if (isMovie) {
+            if (expected.tag.isNotBlank() && loaded.tag.isNotBlank() && expected.tag != loaded.tag &&
+                !CatalogIdentity.isMovieTitle(expected.title) && !CatalogIdentity.isMovieTitle(loaded.title)) {
+                return false
+            }
+            if (expectedYear != null && loadedYear != null && kotlin.math.abs(expectedYear - loadedYear) > 1) return false
+            val loadedTitleYear = CatalogIdentity.titleYear(loaded.title)
+            if (expectedYear != null && loadedTitleYear != null && kotlin.math.abs(expectedYear - loadedTitleYear) > 1) return false
+            val expectedTitleYear = CatalogIdentity.titleYear(expected.title)
+            if (expectedTitleYear != null && loadedYear != null && kotlin.math.abs(expectedTitleYear - loadedYear) > 1) return false
+        } else {
+            // For series (e.g. Saiki Kusuo), seasons air over multiple years
+            if (expectedYear != null && loadedYear != null && (loadedYear < expectedYear - 1 || loadedYear > expectedYear + 15)) {
+                return false
+            }
+        }
+        val candidate = AdapterMatching.Candidate(
+            title = loaded.title,
+            year = loadedYear,
+            tag = loaded.tag,
+            imdbId = loaded.imdbId,
+            tmdbId = loaded.tmdbId
+        )
+        val decision = AdapterMatching.decide(expected, candidate)
+        if (!decision.accepted && decision.reason in listOf("external-id-mismatch", "type-mismatch", "year-mismatch")) {
+            return false
+        }
         return true
     }
 
@@ -817,8 +844,16 @@ class StreamFlixProviderManager private constructor() {
                                     // Coflix resolves its API and then the original host, each with its own HTTP budget.
                                     withTimeout(if (p.name == "Coflix") 24_000 else 12_000) { p.getVideo(server) }
                                 }
-                                val lang = (serverLanguage ?: detectLanguage(label, video, p)).let { known ->
+                                val rawLang = (serverLanguage ?: detectLanguage(label, video, p)).let { known ->
                                     if (known != "UNKNOWN") known else languageHint(runCatching { java.net.URI(matching.id.substringBefore('#')).path.orEmpty().substringAfterLast('/') }.getOrDefault("")) ?: "UNKNOWN"
+                                }
+                                val lang = if (rawLang != "UNKNOWN") rawLang else when {
+                                    p.name.equals("Vostfree", true) -> "VOSTFR"
+                                    p.name in setOf("FrenchStream", "FrenchStreaming", "Wiflix", "WarFlix", "Coflix") -> "VF"
+                                    ep.title.contains("vostfr", true) || matching.id.contains("vostfr", true) || server.name.contains("vostfr", true) -> "VOSTFR"
+                                    ep.title.contains("vf", true) || matching.id.contains("vf", true) || server.name.contains("vf", true) -> "VF"
+                                    p.language == "fr" && language in listOf("VF", "VOSTFR") -> language
+                                    else -> "UNKNOWN"
                                 }
                                 if (!acceptsMediaLanguage(language, lang)) return@withTimeout null
                                 if (!video.source.startsWith("http")) return@withTimeout null
@@ -826,13 +861,11 @@ class StreamFlixProviderManager private constructor() {
                                     video.headers.orEmpty(), video.subtitles.filter { french(it.label) }.map {
                                         VideoSubtitle(it.file, "fr", it.label, if (it.file.substringBefore('?').endsWith(".srt")) "application/x-subrip" else "text/vtt")
                                     }, video.type, serverId = server.id)
-                                // Une source VOSTFR sans sous-titre français est inutilisable : on l’écarte plutôt que
-                                // de proposer une VO incompréhensible. Les sous-titres incrustés ne peuvent pas être
-                                // détectés ici. Un manifeste HLS qui déclare une piste française est toutefois
-                                // exploitable nativement : on garde alors la source.
+                                val isFrenchAnimeProvider = p is TvSamaAnimeProvider ||
+                                    p.name in setOf("Anime-Sama", "Animes-Sama", "FRAnime", "Vostfree", "Voiranime", "AnimeKO", "AnimeSite", "Anime-Ultime", "MyFluneo", "FrenchManga")
                                 val hls = raw.mimeType?.contains("mpegurl", true) == true ||
                                     raw.url.substringBefore('?').endsWith(".m3u8", true)
-                                if (lang == "VOSTFR" && raw.subtitles.isEmpty() && !(hls && hlsDeclaresFrenchSubtitles(raw)))
+                                if (lang == "VOSTFR" && raw.subtitles.isEmpty() && !(hls && hlsDeclaresFrenchSubtitles(raw)) && !isFrenchAnimeProvider)
                                     return@withTimeout null
                                 probe(raw, matching.isLiveContent()).takeIf { it.reachable }?.also { usable ->
                                     partialLock.withLock {
@@ -962,7 +995,7 @@ class StreamFlixProviderManager private constructor() {
     private suspend fun probe(source: VideoSource, live: Boolean = false): VideoSource = withContext(Dispatchers.IO) {
         if (source.url in rejectedShortMedia) return@withContext source.copy(latencyMs = -1, reachable = false)
         val started = System.nanoTime()
-        val checked = validateLiveSource(source, minimumVodDurationMs = if (live) 0 else 90_000, verifyLanguage = !live)
+        val checked = validateLiveSource(source, minimumVodDurationMs = if (live) 0 else 25_000, verifyLanguage = !live)
         if (checked == null || source.url in rejectedShortMedia) source.copy(latencyMs = -1, reachable = false)
         else checked.copy(latencyMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L))
     }
@@ -1004,14 +1037,23 @@ class StreamFlixProviderManager private constructor() {
 
 data class ExternalSource(val name: String, val url: String, val limitation: String = "Lien externe · pas de catalogue intégré")
 data class MediaReference(val provider: String, val id: String, val tag: String)
-internal fun episodeCandidates(episodes: List<Episode>, selected: Episode, language: String): List<Episode> =
-    episodes.filter { it.number == selected.number && it.seasonNumber == selected.seasonNumber }
+internal fun episodeCandidates(episodes: List<Episode>, selected: Episode, language: String): List<Episode> {
+    val exactMatches = episodes.filter { it.number == selected.number && it.seasonNumber == selected.seasonNumber }
+    val candidates = if (exactMatches.isNotEmpty()) exactMatches else {
+        // Fallback for providers that publish seasons as separate standalone series with local seasonNumber == 1 or 0
+        val distinctSeasons = episodes.map { it.seasonNumber }.distinct()
+        if (distinctSeasons.size <= 1) {
+            episodes.filter { it.number == selected.number }
+        } else emptyList()
+    }
+    return candidates
         .filter { it.language == language || it.language == "UNKNOWN" }
         .distinctBy { it.id }
         .sortedWith(compareBy<Episode> {
             it.language != language
         }.thenBy { it.language == "UNKNOWN" })
         .take(4)
+}
 
 internal fun interleaveReferences(references: List<MediaReference>): List<MediaReference> {
     val grouped = references.distinct().groupBy { it.provider }.values.sortedBy { it.first().provider == "WarFlix" }
@@ -1042,10 +1084,20 @@ internal fun relatedCatalogueMatches(target: Anime, cards: List<Anime>): List<An
     fun yearAccepts(card: Anime): Boolean {
         if (sameIdentity(card)) return true
         val cardYear = CatalogIdentity.effectiveYear(card)
-        return if (targetYear != null) cardYear == null || kotlin.math.abs(cardYear - targetYear) <= 1
-        // Never attach an explicitly dated edition to an unknown one: that is how the
-        // 1999 and 2011 Hunter x Hunter catalogues end up in the same card.
-        else CatalogIdentity.titleYear(card.title) == null
+        if (target.tag == "Film" || card.tag == "Film") {
+            if (targetYear != null && cardYear != null && kotlin.math.abs(cardYear - targetYear) > 1) return false
+            val cardTitleYear = CatalogIdentity.titleYear(card.title)
+            if (targetYear != null && cardTitleYear != null && kotlin.math.abs(cardTitleYear - targetYear) > 1) return false
+            val targetTitleYear = CatalogIdentity.titleYear(target.title)
+            if (cardYear != null && targetTitleYear != null && kotlin.math.abs(cardYear - targetTitleYear) > 1) return false
+            return if (targetYear != null) true else CatalogIdentity.titleYear(card.title) == null
+        } else {
+            // For series, allow later years for subsequent seasons (e.g. 2016 -> 2018 -> 2019)
+            if (targetYear != null && cardYear != null) {
+                return cardYear >= targetYear - 1 && cardYear <= targetYear + 15
+            }
+            return CatalogIdentity.titleYear(card.title) == null || (targetYear != null && CatalogIdentity.titleYear(card.title)!! >= targetYear - 1)
+        }
     }
     val matched = cards.filter { card ->
         if (card.tag == "Direct" || target.tag == "Direct") return@filter false

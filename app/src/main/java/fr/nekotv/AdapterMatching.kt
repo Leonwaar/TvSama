@@ -33,9 +33,13 @@ object AdapterMatching {
         if (candidate.tag.isNotBlank() && fiche.tag.isNotBlank() && candidate.tag != fiche.tag) {
             return Decision(false, "type-mismatch")
         }
-        val ficheYear = fiche.year
-        val candYear = candidate.year
-        if (ficheYear != null && candYear != null && abs(ficheYear - candYear) > 1) {
+        val ficheYear = fiche.year ?: (listOf(fiche.title) + fiche.aliases).firstNotNullOfOrNull(CatalogIdentity::titleYear)
+        val candYear = candidate.year ?: CatalogIdentity.titleYear(candidate.title)
+        val isSeries = fiche.tag == "Série" || candidate.tag == "Série"
+        if (!isSeries && ficheYear != null && candYear != null && abs(ficheYear - candYear) > 1) {
+            return Decision(false, "year-mismatch")
+        }
+        if (isSeries && ficheYear != null && candYear != null && (candYear < ficheYear - 1 || candYear > ficheYear + 15)) {
             return Decision(false, "year-mismatch")
         }
         val expected = (listOf(fiche.title) + fiche.aliases)
