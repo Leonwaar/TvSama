@@ -24,24 +24,65 @@ private const val DOWNLOAD_SERVICE_SCOPE = "downloads"
 
 @UnstableApi
 internal object OfflineDownloads {
-    private var downloadManager: DownloadManager? = null
+    @Volatile private var downloadManager: DownloadManager? = null
+    @Volatile private var cache: SimpleCache? = null
+    @Volatile private var databaseProvider: StandaloneDatabaseProvider? = null
 
     /** Keeps download UI dependent on the app's validated native source model. */
 
-    private fun getCache(context: Context): SimpleCache =
-        SimpleCache(File(context.applicationContext.filesDir, "downloads"),
-            LeastRecentlyUsedCacheEvictor(1024L * 1024 * 1024 * 10), // 10 GB limit for now
-            StandaloneDatabaseProvider(context.applicationContext))
+    fun getDatabaseProvider(context: Context): StandaloneDatabaseProvider =
+        databaseProvider ?: synchronized(this) {
+            databaseProvider ?: StandaloneDatabaseProvider(context.applicationContext).also { databaseProvider = it }
+        }
+
+    fun getCache(context: Context): SimpleCache =
+        cache ?: synchronized(this) {
+            cache ?: SimpleCache(
+                File(context.applicationContext.filesDir, "downloads"),
+                LeastRecentlyUsedCacheEvictor(1024L * 1024 * 1024 * 10), // 10 GB limit for now
+                getDatabaseProvider(context)
+            ).also { cache = it }
+        }
 
     fun getDownloadManager(context: Context): DownloadManager =
         downloadManager ?: synchronized(this) {
             downloadManager ?: DownloadManager(
                 context.applicationContext,
-                StandaloneDatabaseProvider(context.applicationContext),
+                getDatabaseProvider(context),
                 getCache(context),
                 DefaultHttpDataSource.Factory(),
                 java.util.concurrent.Executors.newSingleThreadExecutor()
-            ).also { downloadManager = it }
+            ).also { dm ->
+                downloadManager = dm
+                dm.addListener(object : DownloadManager.Listener {
+                    override fun onDownloadChanged(
+                        downloadManager: DownloadManager,
+                        download: androidx.media3.exoplayer.offline.Download,
+                        finalException: Exception?
+                    ) {
+                        try {
+                            val db = com.streamflixreborn.streamflix.database.AppDatabase.getInstance(context.applicationContext)
+                            val jobDao = db.downloadJobDao()
+                            val job = jobDao.getJobById(download.request.id) ?: return
+                            val newStatus = when (download.state) {
+                                androidx.media3.exoplayer.offline.Download.STATE_COMPLETED -> "COMPLETED"
+                                androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING -> "DOWNLOADING"
+                                androidx.media3.exoplayer.offline.Download.STATE_QUEUED -> "PENDING"
+                                androidx.media3.exoplayer.offline.Download.STATE_FAILED -> "FAILED"
+                                androidx.media3.exoplayer.offline.Download.STATE_REMOVING -> "REMOVING"
+                                else -> job.status
+                            }
+                            val updated = job.copy(
+                                status = newStatus,
+                                progress = download.percentDownloaded.toInt().coerceIn(0, 100),
+                                error = finalException?.message ?: job.error,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                            jobDao.updateJob(updated)
+                        } catch (_: Exception) {}
+                    }
+                })
+            }
         }
 
     fun download(context: Context, source: VideoSource, title: String, contentId: String, type: String) {
@@ -49,7 +90,7 @@ internal object OfflineDownloads {
         val canonicalId = "${contentId}_${source.quality}_${source.language}".hashCode().toString()
         
         // 2. Create/Update Download Job in DB
-        val db = com.streamflixreborn.streamflix.database.AppDatabase.getInstance(context)
+        val db = com.streamflixreborn.streamflix.database.AppDatabase.getInstance(context.applicationContext)
         val jobDao = db.downloadJobDao()
         
         val existingJob = jobDao.getJobById(canonicalId)
@@ -90,20 +131,51 @@ internal object OfflineDownloads {
             .setMimeType(mimeType)
             .build()
             
-        DownloadService.sendAddDownload(context, OfflineDownloadService::class.java, request, false)
+        DownloadService.sendAddDownload(context.applicationContext, OfflineDownloadService::class.java, request, false)
     }
 
-    fun stateFor(context: Context, source: VideoSource): String? = getAllDownloads(context)
-        .firstOrNull { it.request.uri.toString() == source.url || it.request.id == source.url.hashCode().toString() }
-        ?.let { download ->
-            when (download.state) {
+    fun removeDownload(context: Context, id: String) {
+        DownloadService.sendRemoveDownload(context.applicationContext, OfflineDownloadService::class.java, id, false)
+        try {
+            val db = com.streamflixreborn.streamflix.database.AppDatabase.getInstance(context.applicationContext)
+            db.downloadJobDao().deleteJob(id)
+        } catch (_: Exception) {}
+    }
+
+    fun stateFor(context: Context, source: VideoSource): String? {
+        val uriStr = source.url
+        return getAllDownloads(context)
+            .firstOrNull { it.request.uri.toString() == uriStr || it.request.id == uriStr.hashCode().toString() }
+            ?.let { download ->
+                when (download.state) {
+                    androidx.media3.exoplayer.offline.Download.STATE_COMPLETED -> "Terminé"
+                    androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING -> "${download.percentDownloaded.toInt().coerceIn(0, 99)} %"
+                    androidx.media3.exoplayer.offline.Download.STATE_QUEUED -> "En file"
+                    androidx.media3.exoplayer.offline.Download.STATE_FAILED -> "Échec"
+                    else -> null
+                }
+            }
+    }
+
+    fun contentDownloadState(context: Context, contentId: String): String? {
+        return try {
+            val db = com.streamflixreborn.streamflix.database.AppDatabase.getInstance(context.applicationContext)
+            val jobs = db.downloadJobDao().getAllJobs().filter { it.contentId == contentId }
+            if (jobs.isEmpty()) return null
+            val allDl = getAllDownloads(context)
+            if (jobs.any { it.status == "COMPLETED" }) return "Terminé"
+            val active = allDl.firstOrNull { dl -> jobs.any { it.id == dl.request.id } }
+            when (active?.state) {
                 androidx.media3.exoplayer.offline.Download.STATE_COMPLETED -> "Terminé"
-                androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING -> "${download.percentDownloaded.toInt().coerceIn(0, 99)} %"
+                androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING -> "${active.percentDownloaded.toInt().coerceIn(0, 99)} %"
                 androidx.media3.exoplayer.offline.Download.STATE_QUEUED -> "En file"
                 androidx.media3.exoplayer.offline.Download.STATE_FAILED -> "Échec"
-                else -> null
+                else -> if (jobs.any { it.status == "COMPLETED" }) "Terminé" else null
             }
+        } catch (_: Exception) {
+            null
         }
+    }
 
     fun getAllDownloads(context: Context): List<androidx.media3.exoplayer.offline.Download> {
         val downloads = mutableListOf<androidx.media3.exoplayer.offline.Download>()

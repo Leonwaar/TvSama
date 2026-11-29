@@ -1,3 +1,4 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package fr.nekotv
 
 import android.app.Activity
@@ -174,7 +175,7 @@ internal fun setPlayerFullscreen(activity: Activity?, fullscreen: Boolean) {
     if (!activity.isTelevision()) activity.requestedOrientation = if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 }
 
-internal enum class Page(val label: String) { HOME("Accueil"), SEARCH("Recherche"), FAVORITES("Ma liste"), HISTORY("Reprendre"), SOURCES("Sources"), TV("TV"), LIVE("Direct"), SETTINGS("Réglages"), REMOTE("Télécommande"), DETAIL("Fiche"), PLAYER("Lecture") }
+internal enum class Page(val label: String) { HOME("Accueil"), SEARCH("Recherche"), FAVORITES("Ma liste"), HISTORY("Reprendre"), DOWNLOADS("Téléchargements"), SOURCES("Sources"), TV("TV"), LIVE("Direct"), SETTINGS("Réglages"), REMOTE("Télécommande"), DETAIL("Fiche"), PLAYER("Lecture") }
 internal fun startupPage(value: String?) = when (value) {
     "Reprendre" -> Page.HISTORY
     "Ma liste" -> Page.FAVORITES
@@ -1213,6 +1214,7 @@ private fun TvSamaApp() {
                                                 }
                                             }
                                             if (anime.provider == "AlloCiné") Text("Sortie cinéma · disponibilité à vérifier dans vos sources.", color = Muted)
+                                            var showDownloadDialog by remember { mutableStateOf(false) }
                                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                                 Action(if (streamLoading && sources.isEmpty()) "Recherche des serveurs…" else if (anime.provider == "AlloCiné") "Rechercher une source" else if (library.progress(anime, episode) > 0) "▶ Reprendre" else "▶ Regarder", primary = true, enabled = !detailLoading && (!streamLoading || sources.isNotEmpty())) {
                                                     if (sources.isNotEmpty()) { retryPlayback = { resolve(true, true) }
@@ -1225,6 +1227,30 @@ private fun TvSamaApp() {
                                                     library.setFavorite(anime, !inMyList)
                                                     favorites = playableCards(library.favorites())
                                                 }
+                                                if (anime.provider != "AlloCiné") {
+                                                    val dlState = remember(sources) {
+                                                        OfflineDownloads.contentDownloadState(context, anime.id)
+                                                    }
+                                                    Action(when (dlState) {
+                                                        null -> "⬇ Télécharger"
+                                                        "Terminé" -> "✓ Téléchargé"
+                                                        else -> "⬇ $dlState"
+                                                    }, enabled = !detailLoading) {
+                                                        if (sources.isNotEmpty()) showDownloadDialog = true
+                                                        else resolve(true, target = episode ?: library.resumeEpisode(anime))
+                                                    }
+                                                }
+                                            }
+                                            if (showDownloadDialog && sources.isNotEmpty()) {
+                                                fr.nekotv.downloads.DownloadOptionsDialog(
+                                                    sources = sources,
+                                                    onConfirm = { selectedSource ->
+                                                        val epTitle = episode?.let { " · S${it.seasonNumber}E${it.number} ${it.title}" } ?: ""
+                                                        OfflineDownloads.download(context, selectedSource, anime.displayTitle(language) + epTitle, anime.id, anime.tag)
+                                                        showDownloadDialog = false
+                                                    },
+                                                    onDismiss = { showDownloadDialog = false }
+                                                )
                                             }
                                         }
                                     }
@@ -1232,7 +1258,7 @@ private fun TvSamaApp() {
                                 if (!launching && (detailLoading || streamLoading)) item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = Color.White) }
                                 if (detailError.isNotBlank()) item { Text(detailError, color = Color(0xFFFFB4AB)); Action("Réessayer") { if (detailLoading || anime.episodes.isEmpty() && anime.tag != "Film") openDetails(anime) else resolve(true, true) } }
                                 if (anime.tag != "Film" && anime.episodes.isNotEmpty()) item {
-                                    EpisodePicker(anime, library, episode, onSelect = { chosen -> episode = chosen; sources = emptyList(); detailError = ""; resolve(true, target = chosen) }, reverseLayout = wide && !phone)
+                                    EpisodePicker(anime, library, episode, onSelect = { chosen -> episode = chosen; sources = emptyList(); detailError = ""; resolve(true, target = chosen) })
                                 }
                                 item {
                                     Text("Versions et serveurs", style = MaterialTheme.typography.titleLarge)
@@ -1358,6 +1384,7 @@ private fun TvSamaApp() {
                             historyBackup,
                             { library.clearHistory(); history = playableHistory(library.continuing()); recommendationHistory = library.history(); historyBackup = library.hasHistoryBackup() },
                             { library.restoreHistory(); history = playableHistory(library.continuing()); recommendationHistory = library.history(); historyBackup = library.hasHistoryBackup() })
+                        Page.DOWNLOADS -> fr.nekotv.downloads.DownloadsScreen(context)
                         else -> Unit
                     }
                 }
