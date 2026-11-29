@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -238,7 +239,7 @@ fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", 
         Box {
             Artwork(anime.poster, shown, Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp)))
             if (!isPlayable) {
-                Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color.Black.copy(alpha = .5f)).clip(RoundedCornerShape(4.dp))) {
+                Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = .65f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
                     Text("Indisponible", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
@@ -249,8 +250,23 @@ fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", 
                 else -> Color.Transparent
             }
             if (badgeColor != Color.Transparent) {
-                Box(Modifier.align(Alignment.TopStart).padding(4.dp).background(badgeColor).clip(RoundedCornerShape(4.dp))) {
-                    Text(anime.tag.take(1), color = if (anime.tag == "Film") Color.Black else Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(badgeColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        anime.tag.take(1),
+                        color = if (anime.tag == "Film") Color.Black else Ink,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1
+                    )
                 }
             }
         }
