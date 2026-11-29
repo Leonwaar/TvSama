@@ -67,7 +67,8 @@ object TitleAliases {
     fun canonical(value: String): String = index[key(CatalogIdentity.seriesTitle(value))]?.first() ?: value
     fun seasonNumber(value: String): Int? = if (!value.contains("Saiki", true)) null else when {
         value.contains("Kanketsu-hen", true) -> 3
-        value.contains("shidou-hen", true) || value.contains("Saiki K.: Reawakened", true) -> 4
+        value.contains("shidou-hen", true) || value.contains("Saiki K.: Reawakened", true) || value.contains("Reawakened", true) -> 4
+        Regex("(?i)\\b(saison\\s*2|season\\s*2|s0?2)\\b").containsMatchIn(value) || value.trimEnd().endsWith("2") -> 2
         else -> null
     }
 }

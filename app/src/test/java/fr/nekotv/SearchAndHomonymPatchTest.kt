@@ -155,4 +155,30 @@ class SearchAndHomonymPatchTest {
         assertTrue(AdapterMatching.decide(target2026, AdapterMatching.Candidate("Scrooge", year = 2025, tag = "Film")).accepted)
         assertFalse(AdapterMatching.decide(target2026, AdapterMatching.Candidate("Scrooge", year = 2026, tag = "Film", tmdbId = 9999)).accepted)
     }
+
+    @Test
+    fun scrooge2026RejectsOlderHomonymsEvenWithUndatedTitleOrInTitleYear() {
+        val target2026 = Anime("Scrooge", "Film", emptyList(), "target-2026", year = 2026, provider = "P1", tmdbId = 1004)
+        val candidateTitle1970 = Anime("Scrooge (1970)", "Film", emptyList(), "old-1970", provider = "P2")
+        val candidateTitle1951 = Anime("Scrooge - 1951", "Film", emptyList(), "old-1951", provider = "P3")
+        val candidateTitle2022 = Anime("Scrooge (2022)", "Film", emptyList(), "carol-2022", provider = "P4")
+        val candidate2026 = Anime("Scrooge", "Film", emptyList(), "valid-2026", year = 2026, provider = "P5")
+
+        val matched = relatedCatalogueMatches(target2026, listOf(candidateTitle1970, candidateTitle1951, candidateTitle2022, candidate2026))
+        assertEquals(listOf("P5"), matched.map { it.provider })
+    }
+
+    @Test
+    fun saikiKusuoEpisodeCandidateFallbackMatchesSeparateSeasonPages() {
+        // Provider having Season 2 on its own page with local seasonNumber == 1
+        val providerS2Episodes = listOf(
+            Episode("Épisode 1", "", emptyList(), "ep1", number = 1, seasonNumber = 1),
+            Episode("Épisode 2", "", emptyList(), "ep2", number = 2, seasonNumber = 1)
+        )
+        // User requesting Season 2 Episode 1 from merged show
+        val selectedS2E1 = Episode("Épisode 1", "", emptyList(), "sel1", number = 1, seasonNumber = 2)
+        val candidates = episodeCandidates(providerS2Episodes, selectedS2E1, "VOSTFR")
+        assertEquals(1, candidates.size)
+        assertEquals("ep1", candidates.first().id)
+    }
 }

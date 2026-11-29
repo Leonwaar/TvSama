@@ -68,7 +68,7 @@ object CatalogIdentity {
     /** A year written in the title is only trusted when the provider has no release year. */
     fun titleYear(value: String): Int? = yearToken.find(value)?.value?.toIntOrNull()?.takeIf { it in 1900..2100 }
     fun effectiveYear(item: Anime): Int? = item.year
-        ?: (listOf(item.title) + item.aliases).firstNotNullOfOrNull { titleYear(it) }
+        ?: (listOf(item.title) + item.aliases + listOfNotNull(item.firstAired)).firstNotNullOfOrNull { titleYear(it) }
 
     /** Update cards in place, then append discoveries; never move a focused poster. */
     fun appendStable(existing: List<Anime>, incoming: List<Anime>): List<Anime> {
