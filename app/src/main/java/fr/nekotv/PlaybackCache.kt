@@ -2,14 +2,11 @@ package fr.nekotv
 
 import android.content.Context
 import android.net.Uri
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
@@ -20,12 +17,7 @@ import kotlinx.coroutines.withContext
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal object PlaybackCache {
-    @Volatile private var cache: SimpleCache? = null
-    private fun cache(context: Context): SimpleCache = cache ?: synchronized(this) {
-        cache ?: SimpleCache(java.io.File(context.applicationContext.cacheDir, "episode-buffer"),
-            LeastRecentlyUsedCacheEvictor(24L * 1024 * 1024), StandaloneDatabaseProvider(context.applicationContext))
-            .also { cache = it }
-    }
+    private fun cache(context: Context): SimpleCache = OfflineDownloads.getCache(context)
     fun factory(context: Context, source: VideoSource): CacheDataSource.Factory = CacheDataSource.Factory()
         .setCache(cache(context)).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         .setUpstreamDataSourceFactory(MediaNetwork.factory(source))
