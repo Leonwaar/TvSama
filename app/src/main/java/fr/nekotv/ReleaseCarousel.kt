@@ -1,9 +1,7 @@
 package fr.nekotv
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -21,20 +19,38 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
+/** A countdown on every cinema poster: before and after the release day. */
 internal fun releaseDateBadge(date: String?, today: LocalDate = LocalDate.now()): String? {
     val release = runCatching { LocalDate.parse(date.orEmpty()) }.getOrNull() ?: return null
     val days = ChronoUnit.DAYS.between(today, release).toInt()
+    // Showing now: a plain "Actuellement", never "since N days". Coming: the countdown.
     return when {
-        days == 0 -> "Aujourd'hui"
+        days <= 0 -> "Actuellement"
         days == 1 -> "Demain"
-        days in 2..7 -> "Dans $days jours"
-        days > 7 -> "Bientôt"
-        else -> "Au cinéma"
+        days in 2..13 -> "Dans $days jours"
+        days in 14..62 -> "Dans ${days / 7} sem."
+        else -> "Le ${release.dayOfMonth} ${FRENCH_MONTHS[release.monthValue - 1]}"
     }
+}
+
+private val FRENCH_MONTHS = listOf("janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc.")
+
+/**
+ * "Cette semaine", "À l'affiche" and "Prochainement" in one row: first what is showing now (the
+ * latest release first), then what is coming (the soonest first).
+ */
+internal fun cinemaTimeline(rows: List<CinemaRow>, today: LocalDate = LocalDate.now()): List<Anime> {
+    val films = rows.flatMap { row -> row.films.map { it to (row.title == "Prochainement") } }.distinctBy { CatalogIdentity.title(it.first.title) }
+    fun date(film: Anime) = runCatching { LocalDate.parse(film.firstAired.orEmpty()) }.getOrNull()
+    val (coming, showing) = films.partition { (film, fromUpcoming) -> date(film)?.isAfter(today) ?: fromUpcoming }
+    return showing.map { it.first }.sortedByDescending { date(it) ?: LocalDate.MIN } +
+        coming.map { it.first }.sortedBy { date(it) ?: LocalDate.MAX }
 }
 
 @Composable internal fun ReleaseRowSkeleton() {
@@ -96,17 +112,8 @@ internal fun ExpandedReleaseCard(
                 }
             }
 
-            if (overview.text.isNotBlank() && overview.source != "none") {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(text = "Synopsis", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    if (overview.source == "machine") {
-                        Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
-                            Text("Traduit automatiquement", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                        }
-                    }
-                }
+            if (overview.source == "native" && overview.text.isNotBlank())
                 Text(text = overview.text, style = MaterialTheme.typography.bodyMedium, color = Color.LightGray)
-            }
 
             if (film.genres.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -128,11 +135,10 @@ internal fun ReleaseCarousel(title: String, films: List<Anime>, wide: Boolean, o
     val scope = rememberCoroutineScope()
     var expandedFilm by remember { mutableStateOf<Anime?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().animateContentSize().semantics { contentDescription = "Rangée $title, ${films.size} films" }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = onSeeAll, modifier = Modifier.semantics { contentDescription = "Voir tout $title" }) { Text("Voir tout") }
-            Spacer(Modifier.weight(1f))
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Rangée $title, ${films.size} films" }) {
+        // The same heading as the themed rows: green bar, title, line below, "Voir tout ›" on the right.
+        RowHeading(title, "À l'affiche et bientôt en salle") {
+            Pill("Voir tout ›", selected = false, modifier = Modifier.semantics { contentDescription = "Voir tout $title" }, onClick = onSeeAll)
             if (listState.canScrollBackward) IconButton(onClick = { scope.launch { listState.animateScrollToItem((listState.firstVisibleItemIndex - pageSize(wide)).coerceAtLeast(0)) } }, modifier = Modifier.semantics { contentDescription = "Défiler $title vers la gauche" }) { Text("‹") }
             if (listState.canScrollForward) IconButton(onClick = { scope.launch { listState.animateScrollToItem(listState.firstVisibleItemIndex + pageSize(wide)) } }, modifier = Modifier.semantics { contentDescription = "Défiler $title vers la droite" }) { Text("›") }
         }
@@ -143,15 +149,7 @@ internal fun ReleaseCarousel(title: String, films: List<Anime>, wide: Boolean, o
             Box {
                 LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(horizontal = 2.dp)) {
                     items(films, key = { "${it.tmdbId ?: it.id}:$title:${it.year}" }) { film ->
-                        Box(Modifier.width(cardWidth).focusable()) {
-                            PosterCard(film, Modifier.fillMaxWidth()) { onOpen(film) }
-                            Column(Modifier.align(Alignment.TopStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                releaseDateBadge(film.firstAired)?.let { badge ->
-                                    Surface(color = Accent, shape = MaterialTheme.shapes.small) { Text(text = badge, color = Ink, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)) }
-                                }
-                                if (film.references.isNotEmpty()) Surface(color = Color(0xCC2E7D5B), shape = MaterialTheme.shapes.small) { Text(text = "Disponible", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)) }
-                            }
-                        }
+                        CinemaPoster(film, Modifier.width(cardWidth)) { onOpen(film) }
                     }
                 }
                 if (expandedFilm != null) {
@@ -168,29 +166,54 @@ internal fun ReleaseCarousel(title: String, films: List<Anime>, wide: Boolean, o
 
 private fun pageSize(wide: Boolean) = if (wide) 6 else 4
 
+/** A cinema poster with its release badge: "Actuellement" in green, or the countdown. */
 @Composable
-internal fun ReleaseGridPage(rows: List<CinemaRow>, wide: Boolean, onBack: () -> Unit = {}, onOpen: (Anime) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var selectedGenre by rememberSaveable { mutableStateOf("Tous") }
-    val films = rows.flatMap { it.films }.distinctBy { it.tmdbId ?: it.id }
-    val genres = listOf("Tous") + films.flatMap { it.genres }.distinct().sorted()
-    val filtered = films.filter { film -> (query.isBlank() || film.displayTitle("VF").contains(query, true)) && (selectedGenre == "Tous" || selectedGenre in film.genres) }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Action("‹ Accueil", onClick = onBack)
-            Text("Sorties cinéma", style = MaterialTheme.typography.headlineMedium)
-        }
-        OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Filtrer par titre") })
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(genres) { genre -> FilterChip(selected = selectedGenre == genre, onClick = { selectedGenre = genre }, label = { Text(genre) }) } }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(if (wide) 170.dp else 125.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 24.dp)
-        ) {
-            gridItems(filtered, key = { it.tmdbId ?: it.id }) { film ->
-                PosterCard(film, Modifier.fillMaxWidth()) { onOpen(film) }
+internal fun CinemaPoster(film: Anime, modifier: Modifier = Modifier, cardModifier: Modifier = Modifier, onOpen: () -> Unit) {
+    Box(modifier) {
+        PosterCard(film, cardModifier.fillMaxWidth()) { onOpen() }
+        releaseDateBadge(film.firstAired)?.let { badge ->
+            Surface(color = Accent, shape = MaterialTheme.shapes.small, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                Text(text = badge, color = Ink, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
             }
         }
     }
 }
+
+/**
+ * "Au cinéma", opened: the same page as the other categories (title bar, poster grid), in two
+ * parts, what is showing now (latest release first) then what is coming (soonest first).
+ */
+@Composable
+internal fun ReleaseGridPage(rows: List<CinemaRow>, wide: Boolean, onBack: () -> Unit = {}, onOpen: (Anime) -> Unit,
+    cardModifier: @Composable (Anime) -> Modifier = { Modifier }) {
+    val today = remember { LocalDate.now() }
+    val films = remember(rows) { cinemaTimeline(rows, today) }
+    val (coming, showing) = remember(films) {
+        films.partition { runCatching { LocalDate.parse(it.firstAired.orEmpty()) }.getOrNull()?.isAfter(today) == true }
+    }
+    val memory = remember { ScrollMemory.grid(CINEMA_GRID) { GridMemory(emptyList(), exhausted = true) } }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Action("‹ Accueil", onClick = onBack)
+            RowHeading("Au cinéma", "À l'affiche et bientôt en salle", Modifier.weight(1f), large = true) {
+                Text("${films.size} films", color = Muted, fontSize = 13.sp)
+            }
+        }
+        LazyVerticalGrid(GridCells.Adaptive(if (wide) 165.dp else 120.dp), state = memory.gridState, modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(bottom = 32.dp)) {
+            fun section(title: String, list: List<Anime>) {
+                if (list.isEmpty()) return
+                item(key = "cinema:$title", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(title.uppercase(), color = Accent.copy(alpha = .85f), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+                gridItems(list, key = { "cinema:${it.tmdbId ?: it.id}" }) { film -> CinemaPoster(film, cardModifier = cardModifier(film)) { onOpen(film) } }
+            }
+            section("À l'affiche", showing)
+            section("Prochainement", coming)
+        }
+    }
+}
+
+internal const val CINEMA_GRID = "Au cinéma · tout"

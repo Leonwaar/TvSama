@@ -47,8 +47,11 @@ class CinemaReleasesManager(context: Context) {
         } else cached()
     }
 
+    // Rows cached before v1.12 stored AlloCiné cards without a provider, which the poster read as
+    // "Indisponible": they are release metadata whose sources are searched when opened.
     private fun decode(raw: String?): Map<String, List<Anime>> =
-        gson.fromJson<Map<String, List<Anime>>>(raw ?: "{}", type) ?: emptyMap()
+        (gson.fromJson<Map<String, List<Anime>>>(raw ?: "{}", type) ?: emptyMap())
+            .mapValues { (_, films) -> films.map { if (it.provider.isNullOrBlank()) it.copy(provider = "AlloCiné") else it } }
 
     private fun Map<String, List<Anime>>.toRows(): List<CinemaRow> = listOf(
         CinemaRow("Cette semaine", this["week"].orEmpty()),

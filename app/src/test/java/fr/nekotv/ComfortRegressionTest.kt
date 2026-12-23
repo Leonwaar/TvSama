@@ -12,6 +12,41 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ComfortRegressionTest {
+    @Test fun torrentLabelsShowOnlyContentQualityPingAndLanguage() {
+        val source = VideoSource("Dune.Part.Two.2024.1080p.WEB-DL\n👤 20 · 💾 4 GB",
+            "magnet:?xt=urn:btih:abc", "VF", "1080p", "Torrentio")
+        assertEquals("▶ Dune : Deuxième partie · 1080p · ping — · VF",
+            sourceLabel(source, "VF", "Dune : Deuxième partie"))
+        assertFalse(sourceLabel(source, "VF", "Dune : Deuxième partie").contains("WEB-DL"))
+        assertTrue(sourceLabel(source.copy(seeders = 57), "VF", "Dune : Deuxième partie").contains("57 pairs"))
+    }
+    @Test fun openSubtitlesSelectsOnlyFrenchFileFromApiResponse() {
+        val service = fr.nekotv.torrent.OpenSubtitlesService(RuntimeEnvironment.getApplication())
+        val json = """{"data":[{"attributes":{"language":"en","files":[{"file_id":1}]}},
+            {"attributes":{"language":"fr","files":[{"file_id":42}]}}]}"""
+        assertEquals(42L, service.selectFrenchFileId(json))
+    }
+    @Test fun publicStremioSubtitlesKeepFrenchAndTrustedUrlsOnly() {
+        val service = fr.nekotv.torrent.OpenSubtitlesService(RuntimeEnvironment.getApplication())
+        val json = """{"subtitles":[
+            {"lang":"eng","url":"https://subs5.strem.io/en/1"},
+            {"lang":"fra","url":"https://subs5.strem.io/en/2","subtitleFileName":"Film.fr.srt"},
+            {"lang":"fra","url":"https://example.com/unsafe.srt"}]}"""
+        val options = service.parseStremioFrench(json)
+        assertEquals(1, options.size)
+        assertEquals("fr", options.single().language)
+        assertTrue(options.single().label.contains("Film.fr.srt"))
+    }
+    @Test fun downloadsOfDifferentEpisodesDoNotReplaceEachOther() {
+        val source = VideoSource("Lecteur", "https://media.example/season.m3u8", "VF", "720p", "Test")
+        assertNotEquals(OfflineDownloads.downloadId("series", "S1E1", source),
+            OfflineDownloads.downloadId("series", "S1E2", source))
+    }
+    @Test fun offlinePlaybackNeverFallsBackToNetworkOnCacheMiss() {
+        val source = PlaybackCache.offlineFactory(RuntimeEnvironment.getApplication()).createDataSource()
+        val result = runCatching { source.open(androidx.media3.datasource.DataSpec(android.net.Uri.parse("https://media.example/missing.mp4"))) }
+        assertTrue(result.isFailure)
+    }
     @Test fun failedEarlyCatalogueCanUseALateReferenceEvenWhenThePrimaryCardChanges() {
         val early = Anime("Programme", "Film", emptyList(), "coflix-page", provider = "Coflix",
             references = listOf(MediaReference("Coflix", "coflix-page", "Film")))
@@ -19,12 +54,12 @@ class ComfortRegressionTest {
             MediaReference("Wiflix", "wiflix-page", "Film"))
         assertEquals(listOf(MediaReference("Wiflix", "wiflix-page", "Film")), additionalProviderReferences(early, enriched))
     }
-    @Test fun lateDetailResultsAddOnlyNewPlaybackProviders() {
+    @Test fun lateDetailResultsIncludeNewSeasonFromKnownProvider() {
         val early = Anime("Simpson", "Série", emptyList(), "s", provider = "FrenchStream",
             references = listOf(MediaReference("FrenchStream", "s", "Série")))
         val complete = early.copy(references = early.references + MediaReference("FrenchStream", "s2", "Série") +
             MediaReference("Coflix", "c", "Série"))
-        assertEquals(listOf("Coflix"), additionalProviderReferences(early, complete).map { it.provider })
+        assertEquals(listOf("s2", "c"), additionalProviderReferences(early, complete).map { it.id })
     }
     @Test fun sourceResolutionTriesOtherSitesBeforeSecondEntryFromSameSite() {
         val refs = listOf(MediaReference("FrenchStream", "s1", "Série"),
@@ -245,7 +280,7 @@ class ComfortRegressionTest {
         assertEquals("OTHER", mediaLanguage("English Original VO", emptyList()))
         assertEquals("VOSTFR", mediaLanguage("English VO · VOSTFR", emptyList()))
         assertFalse(acceptsMediaLanguage("VO", "UNKNOWN"))
-        assertFalse(acceptsMediaLanguage("VO", "VO"))
+        assertTrue(acceptsMediaLanguage("VO", "VO"))
         assertFalse(acceptsMediaLanguage("VF", "VO"))
         assertTrue(acceptsMediaLanguage("VOSTFR", "VOSTFR"))
         assertEquals("OTHER", mediaLanguage("Japanese", listOf("English")))

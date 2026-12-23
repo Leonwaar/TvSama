@@ -52,4 +52,8 @@ class AppUpdatesTest {
         val valid = JSONObject("""{"tag_name":"new","published_at":"2026-10-15T12:00:00Z","assets":[{"name":"universal.apk","browser_download_url":"https://github.com/Leonwaar/TvSama/releases/download/new/app.apk","size":3}]}""")
         assertEquals(listOf("new"), listOf(valid, old).mapNotNull(AppUpdates::parseRelease).map { it.version })
     }
+    @Test fun releaseBuildsCheckThePublicGithubReleases() {
+        // An empty repository silently removed the update check and button from Réglages.
+        assertEquals("Leonwaar/TvSama", BuildConfig.UPDATE_REPOSITORY)
+    }
 }

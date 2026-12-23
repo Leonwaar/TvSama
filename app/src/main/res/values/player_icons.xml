@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The streamflix library ships black icons under the same names as Media3. Which library wins
+     differs between debug and release builds, so the app (always first) states the right ones. -->
+<resources>
+    <item name="exo_styled_controls_play" type="drawable">@drawable/exo_ic_play_circle_filled</item>
+    <item name="exo_styled_controls_pause" type="drawable">@drawable/exo_ic_pause_circle_filled</item>
+    <item name="exo_styled_controls_rewind" type="drawable">@drawable/exo_ic_rewind</item>
+    <item name="exo_styled_controls_fastforward" type="drawable">@drawable/exo_ic_forward</item>
+    <item name="exo_styled_controls_settings" type="drawable">@drawable/exo_ic_settings</item>
+</resources>

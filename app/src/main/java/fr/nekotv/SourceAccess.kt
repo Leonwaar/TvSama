@@ -100,7 +100,7 @@ fun SourceAccess(name: String, url: String, onClose: () -> Unit, onRetry: () -> 
             Column(Modifier.padding(12.dp)) {
                 Text(if (playback) "Lecture · $name" else "Accès à $name")
                 Text(if (playback) "Laissez le lecteur charger et validez la demande du site si nécessaire. La vidéo lue reste transférée au lecteur TvSama." else "Validez le captcha et ouvrez un lecteur dans cette page, puis choisissez « J’ai validé · réessayer ». La session sera conservée sur cet appareil.", color = Muted)
-                if (progress < 100) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (progress < 100) BusyBar(Modifier.fillMaxWidth())
                 if (error.isNotBlank()) Text(error, color = Coral)
                 if (!rendererFailed) key(web) { AndroidView(factory = { web }, modifier = Modifier.weight(1f).fillMaxWidth()) }
                 else Spacer(Modifier.weight(1f))

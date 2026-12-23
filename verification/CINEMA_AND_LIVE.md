@@ -1,7 +1,7 @@
-Contrôle réseau 2026-10-15T15:16:49.581103642Z
+Contrôle réseau 2026-11-29T14:40:07.139266007Z
 
 AlloCiné : 15 sorties françaises.
-Catalogues : 40 cartes.
-Sélection : Matchbox the Movie (WarFlix), Resident Evil (WarFlix), The Odyssey (WarFlix), Animals (WarFlix), Runner (WarFlix), The Fix (WarFlix), Garance (), Heart Of The Beast (), Les Misérables (), Ducobu et le fantôme de Saint-Potache (), La Maison de nos rêves (), Notre salut (), Digger (), Mochy (), Justin le Juste (), Le Corset (), Verity (), Ni vue, ni connue (), Street Fighter (), Raison et sentiments (), Fall 2: Deadpoint (WarFlix), Hope (WarFlix), Obsession (WarFlix), Other Mommy (WarFlix), After Impact (WarFlix), Coyote vs. Acme (WarFlix), Practical Magic 2 (WarFlix), Onslaught (WarFlix), Reporting Live (WarFlix), Pinocchio: Unstrung (WarFlix), Buddy (WarFlix), Mutiny (WarFlix), V/H/S/Mixtape (WarFlix), The Whistler (WarFlix).
+Catalogues : 39 cartes.
+Sélection : The Hunger Games: Sunrise on the Reaping (WarFlix), Heart of the Beast (WarFlix), Other Mommy (WarFlix), Hope (WarFlix), Steps (WarFlix), You Can See Everything (WarFlix), Il faut brûler Maman (), L'Affaire Marie-Claire (), Moulin (), Billie, à la croisée des mondes (), Scrooge (), Hunger Games : Lever de soleil sur la moisson (), Wild Horse Nine (), Karma (), Camembert (), Mon beau-père, ma belle-fille et moi (), Un bon patron (), Jupiter (), Demain je tombe amoureux (), Les Misérables (), Paper Tiger (), Beware Boiúna (WarFlix), Guarding Stars (WarFlix), Breeder (WarFlix), Never Surrender (WarFlix), The Mosquito Bowl (WarFlix), A Story of Derry (WarFlix), Hexed (WarFlix), Ghost Soldier (WarFlix), Wicker (WarFlix), Ramayana: Rise of a Legend (WarFlix), La venganza del Charro Negro (WarFlix), The Mongoose (WarFlix), Fall 2: Deadpoint (WarFlix).
 
 La présence au catalogue ne prouve pas le décodage vidéo Android.

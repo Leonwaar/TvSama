@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -144,6 +145,7 @@ object AppUpdates {
 
 @Composable
 fun UpdatePrompt(manual: Boolean = false) {
+    if (!manual && BuildConfig.UPDATE_REPOSITORY.isBlank()) return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var release by remember { mutableStateOf<AppRelease?>(null) }
@@ -153,18 +155,18 @@ fun UpdatePrompt(manual: Boolean = false) {
     var revision by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(true) }
     LaunchedEffect(revision) {
+        // The silent check at launch waits until the home screen has loaded on slow devices.
+        if (!manual && revision == 0) kotlinx.coroutines.delay(30_000)
         checking = true; apk = null; release = null
         try { release = AppUpdates.latest(context); status = if (release == null) "Application à jour" else "Nouvelle version disponible" }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { status = e.message ?: "Vérification impossible" }
         finally { checking = false }
     }
-    if (manual) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Mises à jour · ${BuildConfig.UPDATE_REPOSITORY}")
-        Text(status, color = Muted)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action(if (checking) "Vérification…" else "Vérifier", enabled = !checking && !busy) { revision++ }
-        }
+    if (manual) SettingButtons {
+        Action(if (checking) "Vérification…" else "Rechercher une mise à jour", settingWide(), enabled = !checking && !busy) { revision++ }
+        Text("${BuildConfig.VERSION_NAME} · ${status.ifBlank { "…" }}", color = Muted, fontSize = 13.sp,
+            modifier = androidx.compose.ui.Modifier.padding(top = 14.dp))
     }
     release?.let { candidate -> AlertDialog(onDismissRequest = { if (!busy) release = null },
         title = { Text("Mise à jour ${candidate.version}") },

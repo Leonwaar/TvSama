@@ -18,4 +18,13 @@ data class DownloadJob(
     val priority: Int,
     val createdAt: Long,
     val updatedAt: Long,
+    val magnetUri: String? = null,
+    val fileIndex: Int = -1,
+    /** Card shown in Téléchargements: the film or series, its poster, and the episode. */
+    val showTitle: String = "",
+    val poster: String = "",
+    val season: Int = 0,
+    val episode: Int = 0,
+    /** Bytes on disk (or expected total while downloading). */
+    val sizeBytes: Long = 0,
 )

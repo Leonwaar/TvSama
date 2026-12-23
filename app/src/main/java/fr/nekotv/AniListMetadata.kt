@@ -5,13 +5,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 
 internal data class AniListTitle(val id: Int, val titles: List<String>, val synonyms: List<String>,
     val year: Int?, val episodes: Int?, val country: String?)
 
 private data class CachedAniList(val expiresAt: Long, val title: AniListTitle?)
-private val aniListCache = ConcurrentHashMap<String, CachedAniList>()
+private val aniListCache = BoundedCache<String, CachedAniList>(200)
 
 internal fun selectAniListTitle(anime: Anime, candidates: List<AniListTitle>): AniListTitle? {
     val names = (anime.aliases + anime.title).map(CatalogIdentity::title).filter(String::isNotBlank).toSet()

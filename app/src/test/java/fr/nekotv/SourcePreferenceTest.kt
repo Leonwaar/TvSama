@@ -38,6 +38,22 @@ class SourcePreferenceTest {
         assertEquals(first, choosePlaybackSource(listOf(first, source("B", "B", "https://b.m3u8")), null))
         assertNull(choosePlaybackSource(emptyList(), first))
     }
+
+    @Test fun automaticPlaybackPrefersReachableHdOverUnlabelledAndUltraHd() {
+        val unknown = source("Torrentio", "BDRip", "magnet:?xt=a", quality = "Non précisée")
+        val ultra = source("Torrentio", "4K", "magnet:?xt=b", quality = "4K")
+        val hd = source("Web", "1080p", "https://web/film.m3u8", quality = "1080p")
+        assertEquals(hd, choosePlaybackSource(listOf(unknown, ultra, hd), null))
+        assertEquals(ultra, choosePlaybackSource(listOf(unknown, ultra), null))
+    }
+    @Test fun healthyTorrentWinsOverUnseededTorrentAndWeakWebReader() {
+        val weak = source("Torrentio", "Old", "magnet:?xt=a", language = "VF", quality = "1080p").copy(seeders = 1)
+        val healthy = source("Torrentio", "Popular", "magnet:?xt=b", language = "VF", quality = "1080p").copy(seeders = 60)
+        val web = source("Web", "Reader", "https://web/film", language = "VF", quality = "480p").copy(latencyMs = 100)
+        assertEquals(healthy, choosePlaybackSource(listOf(weak, web, healthy), null, "VF"))
+        assertEquals(web, choosePlaybackSource(listOf(weak, web), null, "VF"))
+        assertNull(choosePlaybackSource(listOf(healthy), null, "VOSTFR"))
+    }
 }
 
 class CatalogueIdentityFilmTest {
@@ -138,5 +154,24 @@ class HunterHunterIdentityTest {
         assertTrue(relatedCatalogueMatches(target, listOf(dated)).isEmpty())
         val sameEdition = Anime("Hunter x Hunter", "Série", emptyList(), "1999", provider = "MyFluneo")
         assertEquals(1, relatedCatalogueMatches(target, listOf(sameEdition)).size)
+    }
+}
+
+class BrowseCooldownTest {
+    @org.junit.Test fun `providers that just failed are browsed after the working ones`() {
+        val order = browseOrder(listOf("WarFlix", "Movix", "Anime-Sama", "Wiflix", "FrenchStream")) { it in setOf("WarFlix", "Wiflix") }
+        org.junit.Assert.assertEquals(listOf("Movix", "Anime-Sama", "FrenchStream", "WarFlix", "Wiflix"), order)
+    }
+}
+
+class TorrentLoopbackPolicyTest {
+    /** The torrent player reads http://127.0.0.1:<port>/<file>: it was blocked by the cleartext policy. */
+    @org.junit.Test fun `cleartext is allowed for the local torrent server only`() {
+        val config = java.io.File("src/main/res/xml/network_security_config.xml").readText()
+        org.junit.Assert.assertTrue(config.contains("""<base-config cleartextTrafficPermitted="false" />"""))
+        val allowed = Regex("<domain[^>]*>([^<]+)</domain>").findAll(config).map { it.groupValues[1] }.toSet()
+        org.junit.Assert.assertEquals(setOf("127.0.0.1", "localhost"), allowed)
+        org.junit.Assert.assertTrue(java.io.File("src/main/AndroidManifest.xml").readText()
+            .contains("""android:networkSecurityConfig="@xml/network_security_config""""))
     }
 }

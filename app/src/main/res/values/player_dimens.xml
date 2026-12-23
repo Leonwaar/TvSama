@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Readable from a couch: larger transport icons than the phone-sized media3 defaults. -->
+<resources>
+    <dimen name="exo_icon_size">76dp</dimen>
+    <dimen name="exo_icon_padding">6dp</dimen>
+    <dimen name="exo_small_icon_width">56dp</dimen>
+    <dimen name="exo_small_icon_height">56dp</dimen>
+    <dimen name="exo_small_icon_padding_horizontal">14dp</dimen>
+    <dimen name="exo_small_icon_padding_vertical">14dp</dimen>
+</resources>

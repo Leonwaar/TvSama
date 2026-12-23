@@ -56,6 +56,10 @@ internal object MediaNetwork {
         val routed = client.newBuilder().addNetworkInterceptor { chain ->
             val request = chain.request()
             chain.proceed(credentials(request, origin))
+        }.apply {
+            // The local torrent server answers once peers deliver the piece: after a seek that can
+            // take longer than an HTTP server would, and a timeout would restart the video.
+            if (origin.host == "127.0.0.1") readTimeout(60, TimeUnit.SECONDS)
         }.build()
         val userAgent = source.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: TvSamaAnimeProvider.USER_AGENT
         return OkHttpDataSource.Factory(routed).setDefaultRequestProperties(source.headers).setUserAgent(userAgent)

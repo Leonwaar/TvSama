@@ -14,20 +14,22 @@ import fr.nekotv.VideoSource
 @Composable
 fun DownloadOptionsDialog(
     sources: List<VideoSource>,
+    language: String = "VF",
+    contentTitle: String = "",
     onConfirm: (VideoSource) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedSource by remember { mutableStateOf<VideoSource?>(sources.firstOrNull()) }
+    val savable = remember(sources) { sources.filter { fr.nekotv.OfflineDownloads.downloadableSource(it) != null } }
+    var selectedSource by remember(savable) { mutableStateOf<VideoSource?>(fr.nekotv.OfflineDownloads.chooseDownloadSource(savable, language) ?: savable.firstOrNull()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Options de téléchargement") },
+        title = { Text("Télécharger") },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text("Choisissez une source :", style = MaterialTheme.typography.labelLarge)
-                Spacer(modifier = Modifier.height(8.dp))
                 LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                    items(sources) { source ->
+                    if (savable.isEmpty()) item { Text("Aucune de ces sources ne peut être enregistrée.") }
+                    items(savable) { source ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -41,9 +43,8 @@ fun DownloadOptionsDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
-                                Text("${source.name} (${source.quality})", style = MaterialTheme.typography.bodyMedium)
-                                Text("Langue: ${source.language} | Provider: ${source.provider}", 
-                                      style = MaterialTheme.typography.bodySmall)
+                                Text(fr.nekotv.sourceLabel(source, language, contentTitle).removePrefix("▶ "), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                                Text(if (source.provider == "Torrentio") "Torrent" else source.provider, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }

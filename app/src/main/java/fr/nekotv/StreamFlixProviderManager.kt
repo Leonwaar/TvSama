@@ -1,6 +1,7 @@
 package fr.nekotv
 
 import android.content.Context
+import android.util.Log
 import com.streamflixreborn.streamflix.StreamFlixApp
 import com.streamflixreborn.streamflix.providers.Provider
 import com.streamflixreborn.streamflix.providers.ProviderConfigUrl
@@ -21,6 +22,48 @@ import java.util.concurrent.ConcurrentHashMap
 import java.net.HttpURLConnection
 import java.net.URL
 
+internal fun needsSearchVariants(query: String, cards: List<Anime>): Boolean {
+    if (TitleAliases.exactVariants(query).isNotEmpty()) return true
+    val key = CatalogIdentity.title(query)
+    return cards.none { CatalogIdentity.title(it.title) == key } &&
+        cards.count { CatalogIdentity.title(it.title).contains(key) } < 2
+}
+
+internal fun catalogueProviderPriority(name: String, category: String): Int {
+    val anime = category.contains("anime", true) || category.contains("animé", true) || category.contains("animation", true)
+    val order = if (anime) listOf("Anime-Sama", "Animes-Sama", "AnimeSite", "WarFlix", "Vostfree")
+        else listOf("WarFlix", "Movix", "Anime-Sama", "Wiflix", "FrenchStream", "Frembed")
+    return order.indexOf(name).takeIf { it >= 0 } ?: order.size
+}
+
+internal const val BROWSE_BATCH_SIZE = 6
+internal const val FAILURE_COOLDOWN_MS = 10 * 60_000L
+
+/** Providers that just failed hard (certificate, 403, timeout) move behind the working ones. */
+internal fun browseOrder(names: List<String>, recentlyFailed: (String) -> Boolean): List<String> =
+    names.filterNot(recentlyFailed) + names.filter(recentlyFailed)
+
+internal fun browseProviderPage(providerCount: Int, page: Int): Pair<Int, Int> {
+    val groups = (providerCount + BROWSE_BATCH_SIZE - 1) / BROWSE_BATCH_SIZE
+    if (groups == 0) return 0 to page
+    val index = (page - 1).coerceAtLeast(0)
+    return index % groups * BROWSE_BATCH_SIZE to index / groups + 1
+}
+
+internal fun cinemaCatalogueMatches(release: Anime, cards: List<Anime>, enabled: (String) -> Boolean): List<Anime> {
+    val names = (listOf(release.title) + release.aliases).map(CatalogIdentity::title).toSet()
+    return cards.filter { card ->
+        // Same format as the release: a film for a film, a series (or anime series) for a series.
+        (card.tag == "Film") == (release.tag == "Film") &&
+            (card.provider !in setOf("TMDB", "AlloCiné") && enabled(card.provider) ||
+                card.references.any { it.provider !in setOf("TMDB", "AlloCiné") && enabled(it.provider) }) &&
+            !CatalogIdentity.haveConflictingExternalIds(release, card) &&
+            (CatalogIdentity.shareExternalId(release, card) ||
+                ((card.year == null || release.year == null || kotlin.math.abs(card.year - release.year) <= 1) &&
+                    (listOf(card.title) + card.aliases).any { CatalogIdentity.title(it) in names }))
+    }
+}
+
 /** TvSama owns its catalogue; only extraction adapters are shared with StreamFlix. */
 class StreamFlixProviderManager private constructor() {
     private val defaultExternalSources = listOf(
@@ -29,9 +72,7 @@ class StreamFlixProviderManager private constructor() {
         ExternalSource("AnimeOVF", "https://animeovf.fr/", "Accès par compte · catalogue intégré indisponible"),
         ExternalSource("Coflix", "https://coflix.ac/", "Protection antibot · catalogue intégré indisponible"),
         ExternalSource("AnimeKO", "https://animeko.ws/"),
-        ExternalSource("AniWatch", "https://aniwatch.co.ba/"),
         ExternalSource("VoirAnime", "https://voir-anime.to/"),
-        ExternalSource("ActVid", "https://actvid.sx/home"),
         ExternalSource("DessinAnime", "https://dessinanime.cc/"),
         ExternalSource("FrenchStreaming", "https://www.french-streaming.tv/"),
         ExternalSource("WarFlix", "https://warflix.im/film/1423191")
@@ -40,7 +81,7 @@ class StreamFlixProviderManager private constructor() {
         .map { it.copy(url = com.streamflixreborn.streamflix.utils.SourceAddresses.current(it.name, it.url)) }
     /** Every registered adapter is eligible for catalogue search and native playback.
      * Language is decided from the returned title/track, not from the site's default UI language. */
-    private val providers by lazy { Provider.providers.keys.toList() }
+    private val providers by lazy { Provider.providers.keys.filter { CoherentSources.keep(it.name, it.language) } }
     private val preferences by lazy { StreamFlixApp.instance.getSharedPreferences("tvsama_settings", Context.MODE_PRIVATE) }
     private val statuses = ConcurrentHashMap<String, String>()
     private val health = ConcurrentHashMap<String, String>()
@@ -53,6 +94,7 @@ class StreamFlixProviderManager private constructor() {
     private val directoryResults = ConcurrentHashMap<String, String>()
     fun directoryReport(): Map<String, String> = directoryResults.toSortedMap()
     private val details = ConcurrentHashMap<String, Anime>()
+    private val cinemaMatches = ConcurrentHashMap<String, Pair<Long, Anime>>()
     private val streamCache = ConcurrentHashMap<String, Pair<Long, List<VideoSource>>>()
     private fun <K, V> evict(map: ConcurrentHashMap<K, V>, limit: Int) {
         if (map.size >= limit) {
@@ -65,11 +107,9 @@ class StreamFlixProviderManager private constructor() {
     private val titleAliases = ConcurrentHashMap<String, List<String>>()
     private val relatedLookups = ConcurrentHashMap<String, Pair<Long, List<Anime>>>()
     private val relatedLookupLock = Mutex()
-    // Search is I/O bound. Keep enough concurrent slots for the first results to
-    // arrive quickly while still bounding provider pressure.
-    private val requests = Semaphore(12)
-    private val extractors = Semaphore(4)
-    private val detailRequests = Semaphore(3)
+    private val requests = Semaphore(if (LowResourceDevice.isLowResource(StreamFlixApp.instance)) 3 else 12)
+    private val extractors = Semaphore(if (LowResourceDevice.isLowResource(StreamFlixApp.instance)) 2 else 4)
+    private val detailRequests = Semaphore(if (LowResourceDevice.isLowResource(StreamFlixApp.instance)) 1 else 3)
     private var currentName: String? = null
 
     private fun protectedAccess(message: String?): Boolean = message.orEmpty().matches(
@@ -80,8 +120,15 @@ class StreamFlixProviderManager private constructor() {
         private val singleton by lazy { StreamFlixProviderManager() }
         fun getInstance() = singleton
         const val SEARCH_MIN_CHARS = 2
-        const val SEARCH_DEBOUNCE_MS = 250L
+        /** Pause after the last keystroke before searching: fewer searches started while typing. */
+        const val SEARCH_DEBOUNCE_MS = 450L
+        /** Weak projectors: each search costs more, wait a little longer. */
+        const val SEARCH_DEBOUNCE_LOW_RESOURCE_MS = 600L
         const val MAX_RESULTS = SearchService.MAX_RESULTS
+        private const val FOREIGN_DEFAULTS_KEY = "foreign_provider_defaults_v1"
+        /** Languages whose sites never offer VF audio nor French subtitles. English sites stay
+         *  enabled: some carry French subtitle tracks, which VOSTFR accepts. */
+        internal fun defaultDisabledLanguage(language: String) = language.lowercase() in setOf("es", "it", "de", "pl")
     }
     suspend fun getProviders() = providers.toList()
     suspend fun getProviderNames() = providers.map { it.name } + externalSources.map { it.name }
@@ -108,15 +155,35 @@ class StreamFlixProviderManager private constructor() {
             runCatching { java.net.URI(it).scheme in listOf("https", "http") }.getOrDefault(false)
         }
     }
-    fun isProviderEnabled(name: String) = name !in preferences.getStringSet("disabled_providers", emptySet()).orEmpty()
+    /** In-memory copy of `disabled_providers`: this check runs for every card of every
+     *  catalogue row, so it must not copy or re-read the preference set each time. */
+    @Volatile private var disabledProviders: Set<String>? = null
+    private fun disabledProviders(): Set<String> = disabledProviders ?: synchronized(this) {
+        disabledProviders ?: run {
+            val stored = preferences.getStringSet("disabled_providers", emptySet()).orEmpty().toSet()
+            val migrated = if (preferences.getBoolean(FOREIGN_DEFAULTS_KEY, false)) stored else {
+                // One-time default: catalogue sites in a language that never carries VF audio or
+                // French subtitles cost a request each on every home/search load and can never
+                // pass the VF/VOSTFR gate. They stay registered and can be re-enabled in Sources.
+                val foreign = Provider.providers.keys.filter { it !is IptvProvider && defaultDisabledLanguage(it.language) }
+                    .map { it.name }
+                (stored + foreign).also {
+                    preferences.edit().putStringSet("disabled_providers", it).putBoolean(FOREIGN_DEFAULTS_KEY, true).apply()
+                }
+            }
+            migrated.also { disabledProviders = it }
+        }
+    }
+    fun isProviderEnabled(name: String) = name !in disabledProviders()
     @Synchronized
     fun setProviderEnabled(name: String, enabled: Boolean) {
-        val disabled = preferences.getStringSet("disabled_providers", emptySet()).orEmpty().toMutableSet()
+        val disabled = disabledProviders().toMutableSet()
         if (enabled) disabled.remove(name) else disabled.add(name)
+        disabledProviders = disabled.toSet()
         preferences.edit().putStringSet("disabled_providers", disabled).apply()
         streamCache.clear()
         serverCache.clear()
-        details.clear(); relatedLookups.clear()
+        details.clear(); relatedLookups.clear(); cinemaMatches.clear()
         if (!enabled) { health.remove(name); statuses.remove(name) }
     }
     fun providerStatuses(): Map<String, String> = statuses.toMap()
@@ -148,6 +215,10 @@ class StreamFlixProviderManager private constructor() {
         return "${a.tag}|$external|$yearPart|${a.provider}|${a.id}"
     }
     private fun identity(a: Anime) = canonicalCacheKey(a)
+    // Provider-local episode IDs can change when a detail page finishes loading.
+    // Season and episode numbers identify the selection shown by EpisodePicker.
+    internal fun sourceCacheKey(anime: Anime, episode: Episode, language: String) =
+        "${identity(anime)}|${episode.seasonNumber}|${episode.number}|$language"
     private fun normalized(value: String) = Normalizer.normalize(value.lowercase(), Normalizer.Form.NFD)
         .replace(Regex("\\p{M}"), "").replace(languageMarker, " ")
         .replace(Regex("[^a-z0-9]"), "")
@@ -164,7 +235,7 @@ class StreamFlixProviderManager private constructor() {
 
     private fun languageHint(value: String): String? {
         val marker = languageMarker.find(value)?.value?.lowercase() ?: return null
-        return when (marker) { "vostfr", "vost" -> "VOSTFR"; "vo" -> "OTHER"; else -> "VF" }
+        return when (marker) { "vostfr", "vost" -> "VOSTFR"; "vo" -> "VO"; else -> "VF" }
     }
 
     private fun editionMatches(expected: Anime, loaded: Anime): Boolean {
@@ -172,7 +243,7 @@ class StreamFlixProviderManager private constructor() {
         if (CatalogIdentity.shareExternalId(expected, loaded)) return true
         val isMovie = expected.tag == "Film" || loaded.tag == "Film"
         val expectedYear = CatalogIdentity.effectiveYear(expected)
-        val loadedYear = CatalogIdentity.effectiveYear(loaded)
+        val loadedYear = editionYear(expected, loaded)
         if (isMovie) {
             if (expected.tag.isNotBlank() && loaded.tag.isNotBlank() && expected.tag != loaded.tag &&
                 !CatalogIdentity.isMovieTitle(expected.title) && !CatalogIdentity.isMovieTitle(loaded.title)) {
@@ -217,39 +288,120 @@ class StreamFlixProviderManager private constructor() {
             .distinctBy { it.lowercase() }
     }
 
+    /** Last hard failure per provider: such a provider is browsed last for a while. */
+    private val recentFailures = ConcurrentHashMap<String, Long>()
+    internal fun recentlyFailed(name: String, now: Long = System.currentTimeMillis()) =
+        recentFailures[name]?.let { now - it < FAILURE_COOLDOWN_MS } == true
+    /** Browse order frozen at page 1, so a provider moved by the cool-down is never skipped by paging. */
+    private val browseOrders = ConcurrentHashMap<String, List<String>>()
+
     private suspend fun <T> attempt(name: String, fallback: T, timeoutMillis: Long = 25_000, block: suspend () -> T): T = try {
-        withTimeout(timeoutMillis) { block() }.also { statuses[name] = "Disponible" }
+        withTimeout(timeoutMillis) { block() }.also { statuses[name] = "Disponible"; recentFailures.remove(name) }
     } catch (e: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive()
+        Log.d("TvSama", "Provider $name: délai ${timeoutMillis} ms dépassé")
+        recentFailures[name] = System.currentTimeMillis()
         statuses[name] = "Délai dépassé"; fallback
     } catch (e: CancellationException) { throw e
+    } catch (e: LinkageError) {
+        crashLog("Provider:$name", e.message ?: "dépendance native indisponible", e)
+        statuses[name] = "Indisponible • dépendance native"
+        fallback
     } catch (e: Exception) {
+        crashLog("Provider:$name", e.message ?: "erreur inconnue", e)
+        Log.d("TvSama", "Provider $name: ${e.javaClass.simpleName} ${e.message?.take(120)}")
         val protected = protectedAccess(e.message)
-        if (protected && health[name]?.startsWith("✓") != true) health[name] = "⚠ Validation du site requise · ouvrez « Accès »"
+        if (protected && health[name]?.startsWith("✓") != true) health[name] = "⚠ Validation du site requise · ouvrez « Ouvrir le site »"
+        // A 404 usually means "this title is not on the site", not a broken site.
+        if (!Regex("\\b404\\b").containsMatchIn(e.message.orEmpty())) recentFailures[name] = System.currentTimeMillis()
         statuses[name] = "${if (protected) "Validation requise" else "Indisponible"} • ${e.message?.take(70) ?: "erreur réseau"}"
         fallback
     }
 
+    /** Exécute un bloc avec protection crash : toute exception est capturée et retournée
+     *  sous forme de valeur par défaut pour éviter qu'un fournisseur ne fasse planter
+     *  toute la recherche des sources. */
+    private suspend fun <T> safeAttempt(fallback: T, block: suspend () -> T): T = try {
+        block()
+    } catch (e: CancellationException) { throw e
+    } catch (_: Exception) { fallback }
+
     suspend fun atomicSearch(query: String, category: String = "Séries", page: Int = 1) = searchAllProviders(query, category, page)
+
+    /** Anime sites; a French drama or film site built like one (animation = false) is not. */
+    private fun animeCatalogue(it: Provider) = (it as? TvSamaAnimeProvider)?.animation == true ||
+        it.name.contains("anime", true) || it.name.contains("manga", true)
+    private fun catalogueProviders(query: String, category: String): List<Provider> {
+        val cat = category.lowercase()
+        val isAnimationCategory = cat.contains("anime") || cat.contains("animé") || cat.contains("animation")
+        return providers.filter { isProviderEnabled(it.name) }.filter {
+            when {
+                cat == "tv" || cat.contains("direct") || cat.contains("tv en") -> it is IptvProvider
+                query.isNotBlank() && isAnimationCategory -> it !is IptvProvider && animeCatalogue(it)
+                query.isNotBlank() -> it !is IptvProvider && (!cat.contains("film") || Provider.supportsMovies(it))
+                isAnimationCategory -> animeCatalogue(it)
+                else -> it !is IptvProvider
+            }
+        }.sortedBy { catalogueProviderPriority(it.name, category) }
+    }
+
+    fun browseFirstRoundPages(category: String): Int =
+        (catalogueProviders("", category).size + BROWSE_BATCH_SIZE - 1) / BROWSE_BATCH_SIZE
 
     suspend fun searchAllProviders(query: String, category: String, page: Int = 1, includePopularity: Boolean = true,
         onPartial: (suspend (List<Anime>) -> Unit)? = null): List<Anime> = withContext(Dispatchers.IO) {
         val partialMutex = Mutex()
+        val partialCallbackMutex = Mutex()
         val partialItems = mutableListOf<Anime>()
+        var lastPartialAt = 0L
         val cat = category.lowercase()
-        val isAnimationCategory = cat.contains("anime") || cat.contains("animé") || cat.contains("animation")
-        val selected = providers.filter { isProviderEnabled(it.name) }.filter {
-            when {
-                cat == "tv" || cat.contains("direct") || cat.contains("tv en") -> it is IptvProvider
-                query.isNotBlank() -> it !is IptvProvider && (!cat.contains("film") || Provider.supportsMovies(it))
-                isAnimationCategory -> it is TvSamaAnimeProvider || it.name.contains("anime", true) || it.name.contains("manga", true)
-                else -> it !is IptvProvider
+        val eligible = catalogueProviders(query, category).let { providers ->
+            if (query.isNotBlank()) providers
+            else {
+                val key = category.lowercase()
+                val order = if (page <= 1) browseOrder(providers.map { it.name }, ::recentlyFailed).also { browseOrders[key] = it }
+                    else browseOrders[key] ?: providers.map { it.name }
+                providers.sortedBy { order.indexOf(it.name).let { index -> if (index < 0) Int.MAX_VALUE else index } }
+            }
+        }
+        val (offset, providerPage) = if (query.isBlank()) browseProviderPage(eligible.size, page) else 0 to page
+        val selected = if (query.isBlank()) eligible.drop(offset).take(BROWSE_BATCH_SIZE) else eligible
+        val queryVariants = if (query.isNotBlank()) searchQueries(query).take(5) else emptyList()
+        fun mapItems(provider: Provider, items: List<com.streamflixreborn.streamflix.adapters.AppAdapter.Item>): List<Anime> =
+            items.mapNotNull { item -> when (item) {
+                is Movie -> movie(item, provider.name)
+                is TvShow -> show(item, provider.name)
+                is com.streamflixreborn.streamflix.models.Episode -> item.tvShow?.let { show(it, provider.name) }
+                else -> null
+            } }.map { card ->
+                val aliases = (provider as? com.streamflixreborn.streamflix.providers.MediaAliasesProvider)?.aliases(card.id).orEmpty()
+                if (aliases.isNotEmpty()) (aliases + card.title).forEach { titleAliases[CatalogIdentity.title(it)] = aliases }
+                card.copy(aliases = aliases)
+            }.filter { a -> a.id !in setOf("creador-info", "apoyo-nando") }.filter { a ->
+                when { cat.contains("film") -> a.tag == "Film"
+                    cat.contains("série") || cat.contains("serie") -> a.tag != "Film"
+                    else -> true }
+            }.distinctBy { identity(it) }
+        suspend fun publishPartial(cards: List<Anime>) {
+            if (onPartial == null || cards.isEmpty()) return
+            val shouldPublish = partialMutex.withLock {
+                partialItems.addAll(cards)
+                val now = System.nanoTime()
+                if (now - lastPartialAt >= 200_000_000L) {
+                    lastPartialAt = now
+                    true
+                } else false
+            }
+            if (shouldPublish) partialCallbackMutex.withLock {
+                val snapshot = partialMutex.withLock { partialItems.toList() }
+                onPartial(rankCatalogue(CatalogIdentity.merge(snapshot.map { it.copy(title = displayTitle(it.title)) }), query))
             }
         }
         val popularity = if (includePopularity) async { cataloguePopularity(query) } else null
         val found = selected.map { provider -> async {
             val published = mutableListOf<com.streamflixreborn.streamflix.adapters.AppAdapter.Item>()
-            val result = requests.withPermit { attempt(
+            val initialPublishedIds = mutableSetOf<String>()
+            val result = requests.withAbandonablePermit { attempt(
                 provider.name,
                 published,
                 timeoutMillis = if (query.isNotBlank()) 20_000L else 12_000L
@@ -259,42 +411,31 @@ class StreamFlixProviderManager private constructor() {
                         // Exact title and the first canonical alias cover the normal
                         // path. The folded variants remain available as the third
                         // fallback without multiplying the latency on every source.
-                        val variants = searchQueries(query).take(5)
-                        published += provider.search(variants.first(), page)
+                        val firstPage = provider.search(queryVariants.first(), page)
+                        published += firstPage
+                        val firstCards = mapItems(provider, firstPage)
+                        initialPublishedIds += firstCards.map { it.id }
+                        publishPartial(firstCards)
                         // Keep alias/folded queries available for providers with fragile
                         // search indexes. Cap only the accumulated catalogue, never the
                         // decision to try another query variant.
-                        for (variant in variants.drop(1)) {
-                            if (published.size >= 24) break
-                            published += provider.search(variant, page)
+                        if (needsSearchVariants(query, firstCards)) {
+                            for (variant in queryVariants.drop(1)) {
+                                if (published.size >= 24) break
+                                published += provider.search(variant, page)
+                            }
                         }
                         published
                     }
-                    cat.contains("film") -> if (Provider.supportsMovies(provider)) provider.getMovies(page) else emptyList()
-                    cat.contains("série") || cat.contains("serie") -> if (Provider.supportsTvShows(provider)) provider.getTvShows(page) else emptyList()
-                    page > 1 -> (if (Provider.supportsMovies(provider)) provider.getMovies(page) else emptyList()) +
-                        (if (Provider.supportsTvShows(provider)) provider.getTvShows(page) else emptyList())
+                    cat.contains("film") -> if (Provider.supportsMovies(provider)) provider.getMovies(providerPage) else emptyList()
+                    cat.contains("série") || cat.contains("serie") -> if (Provider.supportsTvShows(provider)) provider.getTvShows(providerPage) else emptyList()
+                    providerPage > 1 -> (if (Provider.supportsMovies(provider)) provider.getMovies(providerPage) else emptyList()) +
+                        (if (Provider.supportsTvShows(provider)) provider.getTvShows(providerPage) else emptyList())
                     else -> provider.getHome().flatMap { it.list }
                 }
                 items.toMutableList()
-            } }.let { items -> attempt(provider.name, emptyList<Anime>(), 12_000) { items.mapNotNull { item -> when(item) {
-                    is Movie -> movie(item, provider.name)
-                    is TvShow -> show(item, provider.name)
-                    is com.streamflixreborn.streamflix.models.Episode -> item.tvShow?.let { show(it, provider.name) }
-                    else -> null
-                } }.map { card ->
-                    val aliases = (provider as? com.streamflixreborn.streamflix.providers.MediaAliasesProvider)?.aliases(card.id).orEmpty()
-                    if (aliases.isNotEmpty()) (aliases + card.title).forEach { titleAliases[CatalogIdentity.title(it)] = aliases }
-                    card.copy(aliases = aliases)
-                }.filter { a -> a.id !in setOf("creador-info", "apoyo-nando") }.filter { a ->
-                    when { cat.contains("film") -> a.tag == "Film"
-                        cat.contains("série") || cat.contains("serie") -> a.tag != "Film"
-                        else -> true }
-                }.distinctBy { identity(it) } } }
-            if (onPartial != null && result.isNotEmpty()) partialMutex.withLock {
-                partialItems.addAll(result)
-                onPartial(rankCatalogue(CatalogIdentity.merge(partialItems.map { it.copy(title = displayTitle(it.title)) }), query))
-            }
+            } }.let { items -> attempt(provider.name, emptyList<Anime>(), 12_000) { mapItems(provider, items) } }
+            publishPartial(result.filterNot { it.id in initialPublishedIds })
             result
                 } }.awaitAll().let { buckets ->
                     (0 until (buckets.maxOfOrNull { it.size } ?: 0)).flatMap { index -> buckets.mapNotNull { it.getOrNull(index) } }
@@ -316,24 +457,18 @@ class StreamFlixProviderManager private constructor() {
             val key = "${anime.tag}|${anime.tmdbId ?: ""}|${CatalogIdentity.imdbId(anime.imdbId) ?: ""}|${CatalogIdentity.title(anime.title)}|${CatalogIdentity.effectiveYear(anime)}"
             relatedLookups[key]?.takeIf { System.currentTimeMillis() - it.first <
                 if (it.second.isEmpty()) 15_000 else 120_000 }?.let { return@withLock it.second }
-            val queries = (listOf(if (anime.tag == "Série") CatalogIdentity.numberedBase(anime.title) else anime.title) + anime.aliases)
-                .filter(String::isNotBlank).distinctBy(CatalogIdentity::title).take(2)
-            val cards = mutableListOf<Anime>()
-            withTimeoutOrNull(18_000) {
-                for (query in queries) {
-                    var partial = emptyList<Anime>()
-                    var result = emptyList<Anime>()
-                    try {
-                        result = withTimeoutOrNull(if (queries.size > 1) 9_000 else 18_000) {
-                            searchAllProviders(query, if (anime.tag == "Série") "Séries" else "Films",
-                                includePopularity = false, onPartial = { partial = it })
-                        } ?: partial
-                    } finally {
-                        // Keep discoveries even when the enclosing title budget expires.
-                        cards += result.ifEmpty { partial }
-                    }
-                }
-            }
+            val titleKey = CatalogIdentity.title(anime.title)
+            titleAliases[titleKey] = (titleAliases[titleKey].orEmpty() + anime.aliases + TitleAliases.exactVariants(anime.title))
+                .distinct()
+            val isAnime = anime.tag == "Série" && (anime.genres.any { it.contains("animation", true) } ||
+                anime.provider.contains("anime", true) || anime.references.any { it.provider.contains("anime", true) } ||
+                TitleAliases.exactVariants(anime.title).isNotEmpty())
+            var partial = emptyList<Anime>()
+            val cards = withTimeoutOrNull(12_000) {
+                searchAllProviders(if (anime.tag == "Série") CatalogIdentity.numberedBase(anime.title) else anime.title,
+                    if (anime.tag == "Série") if (isAnime) "Anime" else "Séries" else "Films",
+                    includePopularity = false, onPartial = { partial = it })
+            } ?: partial
             val matched = relatedCatalogueMatches(anime, cards)
             if (relatedLookups.size >= 64) relatedLookups.entries.minByOrNull { it.value.first }?.let { relatedLookups.remove(it.key) }
             relatedLookups[key] = System.currentTimeMillis() to matched
@@ -352,45 +487,56 @@ class StreamFlixProviderManager private constructor() {
                     .takeIf { it.episodes.isNotEmpty() && editionMatches(anime, it) }
             }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { statuses[anime.provider] = "Fiche indisponible • ${e.message?.take(60).orEmpty()}"; null }
-            if (item != null) onPartial?.invoke(item.copy(references = (listOf(primaryRef) + anime.references)
-                .distinct().filter { isProviderEnabled(it.provider) }))
+            catch (e: Exception) { crashLog("Details:${anime.provider}", e.message ?: "erreur inconnue", e); statuses[anime.provider] = "Fiche indisponible • ${e.message?.take(60).orEmpty()}"; null }
+            catch (_: Error) { statuses[anime.provider] = "Fiche indisponible"; null }
+            if (item != null) onPartial?.invoke(item.copy(references = CatalogIdentity.coalesceReferences(listOf(primaryRef) + anime.references)
+                .filter { isProviderEnabled(it.provider) }))
             item
         } else null
         val relatedCards = discoverRelatedCards(anime)
         val seriesTitle = relatedCards.firstOrNull { card -> card.references.any { it.id == anime.id && it.provider == anime.provider } }?.title ?: anime.title
         val related = relatedCards.flatMap { it.references }
-        val references = (listOf(primaryRef) + anime.references + related)
-            .distinct().filter { isProviderEnabled(it.provider) }
+        val references = CatalogIdentity.coalesceReferences(listOf(primaryRef) + anime.references + related)
+            .filter { isProviderEnabled(it.provider) }
+        Log.d("TvSama", "Details ${anime.title} [${anime.provider}] refs=${(listOf(primaryRef) + anime.references + related).distinctBy { Triple(it.provider, it.id, it.tag) }.joinToString { it.provider + (if (isProviderEnabled(it.provider)) "" else "(off)") }}")
         fun combine(items: List<Anime>): Anime {
             val loaded = items.sortedBy { item -> references.indexOfFirst { it.provider == item.provider && it.id == item.id } }
             val first = loaded.first()
-            return first.copy(title = if (first.tag == "Série") CatalogIdentity.seriesTitle(seriesTitle) else first.title,
+            val resolvedReferences = references.map { ref ->
+                if (ref.seasonHint != null) ref else {
+                    val published = loaded.firstOrNull { it.provider == ref.provider && it.id == ref.id }
+                    ref.copy(seasonHint = published?.let { CatalogIdentity.seasonNumber(it.title, anime.title) })
+                }
+            }
+            return SeparateSeasons.complete(first.copy(title = if (first.tag == "Série") CatalogIdentity.seriesTitle(seriesTitle) else first.title,
                 poster = anime.poster.ifBlank { first.poster }, banner = anime.banner.ifBlank { first.banner },
-                references = references,
+                references = resolvedReferences,
                 episodes = loaded.flatMap { it.episodes }.distinctBy { "${it.seasonNumber}|${it.number}|${it.language}" }
                     .sortedWith(compareBy<Episode> { it.seasonNumber }.thenBy { it.number }),
                 aliases = (anime.aliases + loaded.flatMap { it.aliases }).distinct(),
                 imdbId = loaded.firstNotNullOfOrNull { it.imdbId },
                 tmdbId = loaded.mapNotNull { it.tmdbId }.distinct().singleOrNull() ?: anime.tmdbId,
                 year = anime.year ?: first.year,
-                originalLanguage = loaded.firstNotNullOfOrNull { it.originalLanguage } ?: anime.originalLanguage)
+                originalLanguage = loaded.firstNotNullOfOrNull { it.originalLanguage } ?: anime.originalLanguage))
         }
         val completed = mutableListOf<Anime>()
         val completedLock = Mutex()
         withTimeoutOrNull(45_000) { coroutineScope {
             references.map { ref -> launch {
-                val item = if (ref == primaryRef && primary != null) primary.await() else detailRequests.withPermit {
+                val item = if (ref == primaryRef && primary != null) primary.await() else detailRequests.withAbandonablePermit {
                     try {
                         loadProviderDetails(anime.copy(title = seriesTitle, provider = ref.provider, id = ref.id, tag = ref.tag,
-                            references = listOf(ref))).takeIf { it.episodes.isNotEmpty() && editionMatches(anime, it) }
+                            references = listOf(ref))).also { Log.d("TvSama", "Details ${ref.provider}: chargé ${it.title} ${it.year} ${it.tag} ep=${it.episodes.size} edition=${editionMatches(anime, it)}") }
+                            .takeIf { it.episodes.isNotEmpty() && editionMatches(anime, it) }
                     } catch (e: TimeoutCancellationException) {
-                        currentCoroutineContext().ensureActive(); statuses[ref.provider] = "Délai dépassé"; null
+                        currentCoroutineContext().ensureActive(); statuses[ref.provider] = "Délai dépassé"; Log.d("TvSama", "Details ${ref.provider}: délai"); null
                     } catch (e: CancellationException) { throw e
                     } catch (e: Exception) {
+                        Log.d("TvSama", "Details ${ref.provider}: ${e.javaClass.simpleName} ${e.message?.take(150)}")
                         statuses[ref.provider] = "Fiche indisponible • ${e.message?.take(60).orEmpty()}"; null
-                    }
+                    } catch (e: Error) { Log.d("TvSama", "Details ${ref.provider}: Error ${e.javaClass.name} ${e.message?.take(150)}", e); statuses[ref.provider] = "Fiche indisponible"; null }
                 }
+                Log.d("TvSama", "Details ${ref.provider}: ${item?.episodes?.size ?: "rejeté/échec"} épisodes")
                 if (item != null) {
                     val partial = completedLock.withLock { completed += item; combine(completed) }
                     if (ref != primaryRef) onPartial?.invoke(partial)
@@ -398,28 +544,76 @@ class StreamFlixProviderManager private constructor() {
             } }.joinAll()
         } }
         val combined = completedLock.withLock { completed.takeIf { it.isNotEmpty() }?.let(::combine) }
-            ?: error("Aucune fiche disponible sur les sources activées. Réessayez ou actualisez les sources.")
-        if (combined.isLiveContent()) combined else withTimeoutOrNull(3_000) { enrichWithTmdb(enrichSeries(combined)) } ?: combined
-    }
-
-    private suspend fun applyPendingAddress(provider: Provider) {
-        directoryLock.withLock {
-            val name = provider.name
-            com.streamflixreborn.streamflix.utils.SourceAddresses.pending(name)?.let { candidate ->
-                val replacement = withTimeout(8_000) {
-                    com.streamflixreborn.streamflix.providers.SourceAddressValidation.resolve(name, candidate)
-                } ?: error("La nouvelle adresse n’a pas encore fourni de catalogue compatible")
-                com.streamflixreborn.streamflix.utils.SourceAddresses.update(name, provider.baseUrl, replacement)
-                UserPreferences.setProviderCache(provider, UserPreferences.PROVIDER_URL, replacement)
-                (provider as? com.streamflixreborn.streamflix.providers.CatalogueCacheProvider)?.clearCatalogueCache()
-                addressWarnings.remove(name)
-                details.entries.removeIf { it.value.provider == name }
-                serverCache.clear(); streamCache.clear()
-            }
+            ?: anime.copy(references = references.filter { isProviderEnabled(it.provider) })
+        if (combined.isLiveContent()) combined else coroutineScope {
+            // TMDb (genres, IMDb id, dates) and TVmaze (episodes) at the same time: one slow
+            // service no longer leaves the other without time.
+            val tmdb = async { withTimeoutOrNull(3_500) { enrichWithTmdb(combined) } }
+            val series = withTimeoutOrNull(3_000) { enrichSeries(combined) } ?: combined
+            tmdb.await()?.let { mergeEnrichments(combined, series, it) } ?: series
         }
     }
+
+    /** The address a source uses now: the user's own, or the original one after every remembered move. */
+    fun currentAddress(name: String): String? {
+        val base = originalAddress(name) ?: return null
+        return com.streamflixreborn.streamflix.utils.SourceAddresses.custom(name) ?: com.streamflixreborn.streamflix.utils.SourceAddresses.rewrite(base)
+    }
+    fun pendingAddress(name: String): String? = com.streamflixreborn.streamflix.utils.SourceAddresses.pending(name)
+    fun customAddress(name: String): String? = com.streamflixreborn.streamflix.utils.SourceAddresses.custom(name)
+    private fun originalAddress(name: String) = providers.firstOrNull { it.name == name }?.baseUrl
+        ?: defaultExternalSources.firstOrNull { it.name == name }?.url
+
+    /**
+     * Applies an address the user chose (the proposed one, or one typed in « Adresse perso »):
+     * it must be a public HTTPS site that answers; a challenge page is accepted (validated in
+     * « Ouvrir le site »). [custom] pins it: automatic directories then leave it alone.
+     */
+    suspend fun useAddress(name: String, address: String, custom: Boolean): String = directoryLock.withLock {
+        val previous = originalAddress(name) ?: error("Source inconnue")
+        val reach = com.streamflixreborn.streamflix.providers.SourceAddressValidation.reach(address)
+        if (reach is com.streamflixreborn.streamflix.providers.SourceAddressValidation.Reach.Unreachable) {
+            health[name] = "✕ ${reach.reason} · adresse précédente conservée"
+            error(reach.reason)
+        }
+        val target = when (reach) { is com.streamflixreborn.streamflix.providers.SourceAddressValidation.Reach.Ok -> reach.address; is com.streamflixreborn.streamflix.providers.SourceAddressValidation.Reach.NeedsValidation -> reach.address; else -> address }
+        check(com.streamflixreborn.streamflix.utils.SourceAddresses.update(name, previous, target)) { "Adresse refusée : https:// sans identifiant ni paramètre" }
+        if (custom) com.streamflixreborn.streamflix.utils.SourceAddresses.pinCustom(name, target) else com.streamflixreborn.streamflix.utils.SourceAddresses.unpinCustom(name)
+        com.streamflixreborn.streamflix.utils.SourceAddresses.clearPending(name)
+        providers.firstOrNull { it.name == name }?.let { provider ->
+            UserPreferences.setProviderCache(provider, UserPreferences.PROVIDER_URL, target)
+            (provider as? com.streamflixreborn.streamflix.providers.CatalogueCacheProvider)?.clearCatalogueCache()
+        }
+        addressWarnings.remove(name)
+        details.entries.removeIf { it.value.provider == name }
+        serverCache.clear(); streamCache.clear(); cinemaMatches.clear(); relatedLookups.clear()
+        val host = java.net.URI(target).host ?: target
+        val message = if (reach is com.streamflixreborn.streamflix.providers.SourceAddressValidation.Reach.NeedsValidation) "⚠ Adresse appliquée : $host · validez le site avec « Ouvrir le site »"
+            else "✓ Adresse appliquée : $host"
+        health[name] = message; directoryResults[name] = message
+        message
+    }
+
+    /** Back to automatic addresses: the next directory check may move the source again. */
+    fun clearCustomAddress(name: String) {
+        com.streamflixreborn.streamflix.utils.SourceAddresses.unpinCustom(name)
+        directoryCheckedAt = 0L
+        health[name] = "○ Adresse automatique · actualisez pour chercher la dernière"
+    }
+
+    /**
+     * The address proposed by the directories, applied on request. A catalogue check is tried
+     * first; when the site cannot prove its catalogue that way (or asks for a challenge), the
+     * user's choice still applies as long as the site answers.
+     */
+    suspend fun applyPendingAddress(name: String): String? {
+        val candidate = com.streamflixreborn.streamflix.utils.SourceAddresses.pending(name) ?: return null
+        val validated = try { withTimeoutOrNull(10_000) { com.streamflixreborn.streamflix.providers.SourceAddressValidation.resolve(name, candidate) } }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        return useAddress(name, validated ?: candidate, custom = false)
+    }
     suspend fun retrySourceAccess(name: String) {
-        providers.firstOrNull { it.name == name }?.let { applyPendingAddress(it) }
+        applyPendingAddress(name)
     }
 
     private suspend fun loadProviderDetails(anime: Anime): Anime {
@@ -430,7 +624,7 @@ class StreamFlixProviderManager private constructor() {
         else {
             val tv = withTimeout(35_000) { provider.getTvShow(anime.id) }
             val seasonResults = coroutineScope { tv.seasons.map { season -> async {
-                requests.withPermit {
+                requests.withAbandonablePermit {
                     try {
                         val eps = if (season.episodes.isNotEmpty()) season.episodes else
                             withTimeout(25_000) { provider.getEpisodesBySeason(season.id) }
@@ -440,7 +634,7 @@ class StreamFlixProviderManager private constructor() {
                                 if (tv.seasons.size == 1 && season.number <= 1)
                                     CatalogIdentity.seasonNumber(tv.title, anime.title) ?: season.number
                                 else season.number.coerceAtLeast(0), artwork(ep.poster, provider.name), episodeLanguage(title, ep.overview.orEmpty(), provider.language))
-                        } to eps.isEmpty()
+                        } to (eps.isEmpty() || (provider as? com.streamflixreborn.streamflix.providers.PartialSeasonProvider)?.isIncomplete(season.id) == true)
                     } catch (e: TimeoutCancellationException) {
                         currentCoroutineContext().ensureActive()
                         emptyList<Episode>() to true
@@ -460,7 +654,7 @@ class StreamFlixProviderManager private constructor() {
             poster = loaded.poster.ifBlank { anime.poster }, banner = loaded.banner.ifBlank { anime.banner },
             description = loaded.description.ifBlank { TvSamaAnimeProvider.cleanSynopsis(anime.description) },
             genres = loaded.genres.ifEmpty { anime.genres }, year = loaded.year ?: anime.year,
-            firstAired = loaded.firstAired ?: anime.firstAired,
+            firstAired = preciseReleaseDate(loaded.firstAired, anime.firstAired),
             popularity = maxOf(loaded.popularity, anime.popularity),
             rating = if (loaded.voteCount > 0) loaded.rating else anime.rating,
             voteCount = maxOf(loaded.voteCount, anime.voteCount))
@@ -472,23 +666,38 @@ class StreamFlixProviderManager private constructor() {
         return result
     }
     suspend fun getDetails(anime: Anime) = loadDetails(anime)
-    suspend fun findCinemaMovie(anime: Anime): Anime {
-        val names = (listOf(anime.title) + anime.aliases).map(CatalogIdentity::title).toSet()
-        fun matches(cards: List<Anime>) = cards.filter { card ->
-            card.tag == "Film" &&
-                !CatalogIdentity.haveConflictingExternalIds(anime, card) &&
-                (CatalogIdentity.shareExternalId(anime, card) ||
-                    ((card.year == null || anime.year == null || kotlin.math.abs(card.year - anime.year) <= 1) &&
-                        (listOf(card.title) + card.aliases).any { title -> CatalogIdentity.title(title) in names }))
-        }
+    suspend fun findCinemaMovie(anime: Anime): Anime = coroutineScope {
+        val cacheKey = "${identity(anime)}|${anime.title}"
+        fun withReleaseMetadata(available: Anime) = available.copy(
+            poster = anime.poster.ifBlank { available.poster },
+            description = available.description.ifBlank { anime.description },
+            firstAired = preciseReleaseDate(anime.firstAired, available.firstAired),
+            year = anime.year ?: available.year)
+        cinemaMatches[cacheKey]?.takeIf { System.currentTimeMillis() - it.first < 120_000L && isProviderEnabled(it.second.provider) }
+            ?.let { return@coroutineScope withReleaseMetadata(it.second) }
+        fun matches(cards: List<Anime>) = cinemaCatalogueMatches(anime, cards, ::isProviderEnabled)
         var partial = emptyList<Anime>()
-        val cards = withTimeoutOrNull(8_000) {
-            searchAllProviders(anime.title, "Films", onPartial = { partial = matches(it) })
-        } ?: partial
-        val available = CatalogIdentity.merge(matches(cards)).firstOrNull()
-            ?: error("Aucune source activée ne propose ce film actuellement. Sa sortie cinéma reste consultable.")
-        return available.copy(poster = anime.poster.ifBlank { available.poster }, description = available.description.ifBlank { anime.description },
-            firstAired = anime.firstAired ?: available.firstAired, year = anime.year ?: available.year)
+        val firstMatch = CompletableDeferred<Anime?>()
+        val search = launch {
+            try {
+                val cards = withTimeoutOrNull(8_000) {
+                    searchAllProviders(anime.title, if (anime.tag == "Film") "Films" else "Séries", onPartial = { snapshot ->
+                        partial = matches(snapshot)
+                        // External identity is strong enough to accept a partial result;
+                        // title-only homonyms still wait for the full search.
+                        val exact = partial.filter { CatalogIdentity.shareExternalId(anime, it) }
+                        if (exact.isNotEmpty()) firstMatch.complete(CatalogIdentity.merge(exact).firstOrNull())
+                    })
+                } ?: partial
+                firstMatch.complete(CatalogIdentity.merge(matches(cards)).firstOrNull())
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { firstMatch.complete(CatalogIdentity.merge(partial).firstOrNull()) }
+        }
+        val available = try { firstMatch.await() } finally { search.cancelAndJoin() }
+            ?: return@coroutineScope anime
+        evict(cinemaMatches, 48)
+        cinemaMatches[cacheKey] = System.currentTimeMillis() to available
+        withReleaseMetadata(available)
     }
     suspend fun cinemaCandidates(): List<Anime> = withContext(Dispatchers.IO) {
         providers.filter { it.name in setOf("WarFlix", "Coflix", "Wiflix") && isProviderEnabled(it.name) }.map { provider -> async {
@@ -504,15 +713,16 @@ class StreamFlixProviderManager private constructor() {
         directoryResults.clear()
         val entries = try { SourceDirectory.loadFrench().also { directoryResults["OùStreamer"] = SourceDirectory.lastReport } }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) {
-            directoryResults["OùStreamer"] = "Annuaire indisponible · dernières adresses conservées, secours recherchés"
-            directoryEntries.filter { it.origin == "OùStreamer" }
+        catch (e: Exception) {
+            directoryResults["OùStreamer"] = (e.message?.takeIf { "réserve" in it } ?: "Annuaire indisponible") +
+                " · dernières adresses conservées, redirections et annuaires de secours utilisés"
+            SourceDirectory.fallbackEntries(directoryEntries.filter { it.origin == "OùStreamer" })
         }
         val backupEntries = java.util.Collections.synchronizedList(mutableListOf<DirectorySource>())
         val aliases = mapOf("Wiflix" to "wiflix", "MyFluneo" to "fluneo",
             "FrenchStream" to "french-stream.one", "FrenchManga" to "french-stream-manga", "AnimeOVF" to "animeo",
             "Papadustream" to "papadustream", "Anime-Sama" to "anime-sama", "Animes-Sama" to "animes-sama",
-            "AnimeSite" to "animesite", "Vostfree" to "vostfree", "Anime-Ultime" to "animeultime", "FRAnime" to "franime", "Voiranime" to "voiranime",
+            "AnimeSite" to "animesite", "Vostfree" to "vostfree", "Anime-Ultime" to "animeultime", "FRAnime" to "franime", "Voiranime" to "voiranime", "VoirDrama" to "voir-drama", "VostAnime" to "vostanime", "Animoflix" to "animoflix", "StreamFlix" to "streamflix", "Purstream" to "purstream",
             "Coflix" to "coflix", "Movix" to "movix", "Kidraz" to "kidraz", "AnimeKO" to "animeko")
         val historicalBases = mapOf("AnimeKO" to listOf("https://animeko.ws/"),
             "Wiflix" to listOf("https://flemmix.rip/", "https://flemmix.team/", "https://flemmix.style/"))
@@ -524,6 +734,11 @@ class StreamFlixProviderManager private constructor() {
                     val provider = providers.firstOrNull { it.name == name }
                     if (!force && provider != null && UserPreferences.getProviderCache(provider, UserPreferences.PROVIDER_AUTOUPDATE) == "false")
                         return@withTimeoutOrNull
+                    // An address the user typed stays: the directories only suggest.
+                    com.streamflixreborn.streamflix.utils.SourceAddresses.custom(name)?.let { mine ->
+                        directoryResults[name] = "Adresse personnalisée conservée · $mine"
+                        return@withTimeoutOrNull
+                    }
                     var issue = primary?.takeIf { it.status !in setOf("active", "redirected") }
                         ?.let { "${reportedDirectoryStatus(it.status)} (OùStreamer)" }
                     suspend fun validate(entry: DirectorySource): String? {
@@ -541,7 +756,7 @@ class StreamFlixProviderManager private constructor() {
                             }
                         } catch (e: com.streamflixreborn.streamflix.providers.SourceValidationRequired) {
                             com.streamflixreborn.streamflix.utils.SourceAddresses.rememberPending(name, e.address)
-                            issue = "Validation du site requise · ouvrez « Accès »"
+                            issue = "Validation du site requise · ouvrez « Ouvrir le site »"
                             null
                         } catch (e: TimeoutCancellationException) {
                             currentCoroutineContext().ensureActive(); issue = "Vérification trop lente · adresse précédente conservée"; null
@@ -550,6 +765,14 @@ class StreamFlixProviderManager private constructor() {
                     }
                     var selectedEntry = primary
                     var replacement = primary?.let { validate(it) }
+                    if (replacement == null) {
+                        // Most sites send their old domain to the new one: follow the current address first.
+                        val reported = issue
+                        val current = com.streamflixreborn.streamflix.utils.SourceAddresses.rewrite(previous)
+                        val probe = DirectorySource(name, "", current, "candidate", origin = "Redirection du site")
+                        val followed = validate(probe)
+                        if (followed != null) { replacement = followed; selectedEntry = probe } else issue = reported
+                    }
                     if (replacement == null) {
                         val backups = try { SourceDirectory.fallback(name) }
                         catch (e: CancellationException) { throw e }
@@ -589,7 +812,7 @@ class StreamFlixProviderManager private constructor() {
                     if (changed) {
                         details.entries.removeIf { it.value.provider == name }
                         (provider as? com.streamflixreborn.streamflix.providers.CatalogueCacheProvider)?.clearCatalogueCache()
-                        relatedLookups.clear(); streamCache.clear(); serverCache.clear()
+                        relatedLookups.clear(); streamCache.clear(); serverCache.clear(); cinemaMatches.clear()
                     }
                     directoryResults[name] = if (changed) "Adresse mise à jour et mémorisée · ${selectedEntry?.origin} : $address"
                         else "Adresse confirmée · ${selectedEntry?.origin}"
@@ -611,14 +834,14 @@ class StreamFlixProviderManager private constructor() {
         try { refreshDirectory(); health.remove("Annuaire") }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { health["Annuaire"] = "✕ Actualisation impossible : ${e.message.orEmpty().take(80)}" }
-        details.clear(); streamCache.clear(); relatedLookups.clear()
+        details.clear(); streamCache.clear(); relatedLookups.clear(); cinemaMatches.clear()
         serverCache.clear()
         val checks = Semaphore(3)
         val providerRefreshes = providers.filter { isProviderEnabled(it.name) }.map { p -> async {
             checks.withPermit {
                 health[p.name] = "Vérification…"
                 if (com.streamflixreborn.streamflix.utils.SourceAddresses.pending(p.name) != null) {
-                    health[p.name] = "⚠ Nouvelle adresse trouvée · validez-la dans « Accès »"
+                    health[p.name] = "⚠ Nouvelle adresse trouvée · touchez « Utiliser la nouvelle adresse »"
                     return@withPermit
                 }
                 try {
@@ -651,9 +874,9 @@ class StreamFlixProviderManager private constructor() {
         val provider = providers.firstOrNull { it.name == name } ?: return@withContext false
         health[name] = "Vérification du média…"
         details.entries.removeIf { it.value.provider == name }
-        serverCache.clear(); streamCache.clear()
+        serverCache.clear(); streamCache.clear(); cinemaMatches.clear()
         try {
-            applyPendingAddress(provider)
+            applyPendingAddress(provider.name)
             val reference = if (name in setOf("Anime-Sama", "Animes-Sama", "Vostfree", "AnimeSite", "Voiranime", "MyFluneo", "FrenchManga"))
                 withTimeoutOrNull(6_000) { provider.search("Naruto").filterIsInstance<TvShow>()
                     .filter { CatalogIdentity.title(it.title) == CatalogIdentity.title("Naruto") }.take(2) }.orEmpty()
@@ -690,11 +913,11 @@ class StreamFlixProviderManager private constructor() {
                 } } catch (e: CancellationException) { throw e
                 } catch (e: Exception) { failure = e.message.orEmpty() }
                 if (playable) {
-                    if (health[name]?.startsWith("✓ Lecture") != true) health[name] = "○ Média accessible · lecture et décodage à confirmer"
+                    if (health[name]?.startsWith("✓ Lecture") != true) health[name] = "○ Média accessible · décodage vérifié au lancement"
                     return@withContext true
                 }
             }
-            health[name] = if (protectedAccess(failure) || health[name]?.contains("Validation du site requise") == true) "⚠ Validation du site requise · ouvrez « Accès »"
+            health[name] = if (protectedAccess(failure) || health[name]?.contains("Validation du site requise") == true) "⚠ Validation du site requise · ouvrez « Ouvrir le site »"
                 else "⚠ Aucun lecteur utilisable trouvé · essayez un autre programme"
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
@@ -711,7 +934,7 @@ class StreamFlixProviderManager private constructor() {
     private suspend fun checkExternalSource(source: ExternalSource) {
         health[source.name] = "Vérification…"
         if (com.streamflixreborn.streamflix.utils.SourceAddresses.pending(source.name) != null) {
-            health[source.name] = "⚠ Nouvelle adresse trouvée · validez-la dans « Accès »"
+            health[source.name] = "⚠ Nouvelle adresse trouvée · touchez « Utiliser la nouvelle adresse »"
             return
         }
         try {
@@ -727,7 +950,7 @@ class StreamFlixProviderManager private constructor() {
                     check(connection.responseCode in 200..399) { "HTTP ${connection.responseCode}" }
                 } finally { connection.disconnect() }
             }
-            health[source.name] = if (source.name == "Vidrift") "○ Site officiel accessible · lecture à confirmer dans le lecteur intégré" else "○ Site web uniquement · pas de lecteur intégré"
+            health[source.name] = if (source.name == "Vidrift") "○ Site officiel accessible · lecture vérifiée au lancement" else "○ Site web uniquement · pas de lecteur intégré"
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             health[source.name] = "⚠ Site trop lent · réessayez plus tard"
@@ -742,12 +965,12 @@ class StreamFlixProviderManager private constructor() {
 
     fun rememberSources(anime: Anime, episode: Episode?, language: String, sources: List<VideoSource>) {
         val selected = episode ?: anime.firstEpisode() ?: return
-        val key = "${identity(anime)}|${selected.seasonNumber}|${selected.number}|${selected.id}|$language"
+        val key = sourceCacheKey(anime, selected, language)
         if (sources.isNotEmpty()) {
             evict(streamCache, 128)
             streamCache[key] = System.currentTimeMillis() to sources
         }
-        sources.filter { it.reachable }.forEach { if (health[it.provider]?.startsWith("✓") != true) health[it.provider] = "○ Vidéo trouvée · lecture à confirmer en la lançant" }
+        sources.filter { it.reachable }.forEach { if (health[it.provider]?.startsWith("✓") != true) health[it.provider] = "○ Vidéo trouvée · lecture vérifiée au lancement" }
     }
 
     private suspend fun serversFor(provider: Provider, media: Anime, episode: Episode, type: Video.Type, refresh: Boolean = false): List<Video.Server> {
@@ -781,111 +1004,229 @@ class StreamFlixProviderManager private constructor() {
             }
     }
 
+    /** Anime-Sama catalogue matches per title, kept for the session. */
+    private val animeSamaRefs = ConcurrentHashMap<String, List<MediaReference>>()
+
     suspend fun resolveSources(anime: Anime, episode: Episode? = null, language: String = "VF", refresh: Boolean = false,
-        onPartial: (suspend (List<VideoSource>) -> Unit)? = null): List<VideoSource> = withContext(Dispatchers.IO) {
-        if (anime.episodes.isEmpty()) {
-            val loaded = loadDetails(anime)
-            if (loaded.episodes.isEmpty()) return@withContext emptyList()
-            return@withContext resolveSources(loaded, episode, language, refresh, onPartial)
+        onPartial: (suspend (List<VideoSource>) -> Unit)? = null,
+        limitedToReferences: Boolean = false): List<VideoSource> = withContext(Dispatchers.IO) {
+        crashLog("ResolveSources", "Début résolution pour ${anime.title} (tag=${anime.tag}, episodes=${anime.episodes.size}, imdbId=${anime.imdbId ?: "null"}, tmdbId=${anime.tmdbId ?: "null"})", null)
+        Log.d("TvSama", "ResolveSources DÉBUT ${anime.title} tag=${anime.tag} episodes=${anime.episodes.size} imdbId=${anime.imdbId ?: "null"} tmdbId=${anime.tmdbId ?: "null"}")
+        // A catalogue card may have no episodes yet. Resolve its references anyway:
+        // Torrentio publishes early while web providers load their own details.
+        val selected = episode ?: anime.firstEpisode()
+            ?: Episode("Épisode 1", "", emptyList(), "s1e1", 1, 1, "", "UNKNOWN")
+        val cacheKey = sourceCacheKey(anime, selected, language)
+        if (!refresh) streamCache[cacheKey]?.takeIf { it.second.isNotEmpty() && System.currentTimeMillis() - it.first < 120_000 }
+            ?.let { return@withContext rankSources(it.second, language) }
+        val metadataJob = async {
+            if (!limitedToReferences && anime.tmdbId == null && anime.tag in listOf("Film", "Série") && !anime.isLiveContent()) {
+                try { withTimeoutOrNull(4_000) { enrichWithTmdb(anime) } ?: anime }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { anime }
+            } else anime
         }
-        val selected = episode ?: anime.firstEpisode() ?: return@withContext emptyList()
-        val cacheKey = "${identity(anime)}|${selected.seasonNumber}|${selected.number}|${selected.id}|$language"
-        if (!refresh) streamCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.first < 120_000 }?.let { return@withContext rankSources(it.second, language) }
-        val enrichedAnime = if (anime.tmdbId == null && anime.tag in listOf("Film", "Série") && !anime.isLiveContent()) {
-            try { withTimeoutOrNull(4_000) { enrichWithTmdb(anime) } ?: anime } catch (_: Exception) { anime }
-        } else anime
-        val animation = enrichedAnime.tag == "Série" && (enrichedAnime.genres.any { it.contains("animation", true) } ||
-            (enrichedAnime.references + MediaReference(enrichedAnime.provider, enrichedAnime.id, enrichedAnime.tag)).any { it.provider.contains("anime", true) })
-        val aniListLookup = if (animation && isProviderEnabled("Vidrift") && language in listOf("VF", "VOSTFR"))
-            async { findAniListTitle(enrichedAnime) } else null
-        val known = enrichedAnime.references.ifEmpty { listOf(MediaReference(enrichedAnime.provider, enrichedAnime.id, enrichedAnime.tag)) }
+        val subtitlesOn = preferences.getBoolean("subtitles", true)
+        val subtitleMutex = Mutex()
+        var subtitleResult: List<VideoSubtitle>? = null
+        suspend fun frenchSubtitleOptions(): List<VideoSubtitle> {
+            if (language != "VOSTFR" || !subtitlesOn) return emptyList()
+            return subtitleMutex.withLock {
+                subtitleResult?.let { return@withLock it }
+                val metadata = metadataJob.await()
+                val (subtitleId, subtitleSeason) = SeparateSeasons.release(metadata.imdbId, selected.seasonNumber)
+                val found = withTimeoutOrNull(10_000) {
+                    fr.nekotv.torrent.OpenSubtitlesService(StreamFlixApp.instance).findFrenchSubtitleOptions(
+                        subtitleId, anime.title,
+                        if (anime.tag == "Série") subtitleSeason else null,
+                        if (anime.tag == "Série") selected.number else null)
+                }.orEmpty()
+                subtitleResult = found
+                found
+            }
+        }
+        val animation = anime.tag == "Série" && (anime.genres.any { it.contains("animation", true) } ||
+            (anime.references + MediaReference(anime.provider, anime.id, anime.tag)).any { it.provider.contains("anime", true) })
+        val aniListLookup = if (!limitedToReferences && animation && isProviderEnabled("Vidrift") && language in listOf("VF", "VOSTFR"))
+            async { findAniListTitle(anime) } else null
+        val known = anime.references.ifEmpty { listOf(MediaReference(anime.provider, anime.id, anime.tag)) }
         // Old favourites and provider-specific cards also need newly added language sources.
-        val discovered = if (language in listOf("VF", "VOSTFR") && anime.tag == "Série" &&
+        val partialLock = Mutex()
+        val callbackLock = Mutex()
+        val available = mutableListOf<VideoSource>()
+        // Several catalogue references can lead to the same player for one selected
+        // episode. Extract that player once per resolution, even when refs run in parallel.
+        val attemptedPlayers = ConcurrentHashMap.newKeySet<String>()
+        var lastPublished = emptyList<VideoSource>()
+        fun rankedAvailable() = rankSources(available
+            .filter { it.language == language }
+            .distinctBy { listOf(it.provider, it.url, it.fileIndex, it.language) }, language)
+        suspend fun notifySources() {
+            if (onPartial != null) callbackLock.withLock {
+                val snapshot = partialLock.withLock { rankedAvailable() }
+                if (snapshot != lastPublished) {
+                    lastPublished = snapshot
+                    onPartial.invoke(snapshot)
+                }
+            }
+        }
+        suspend fun publish(found: List<VideoSource>) {
+            if (found.isEmpty()) return
+            partialLock.withLock { available += found }
+            notifySources()
+        }
+        // Speed: Torrentio and Vidrift run from the start instead of after every web provider,
+        // and slow reference discovery no longer delays the providers already known.
+        val torrentJob = if (!limitedToReferences) async {
+            safeAttempt(emptyList<VideoSource>()) {
+                val torrentAnime = if (!anime.imdbId.isNullOrBlank() || anime.tmdbId != null) anime else metadataJob.await()
+                resolveTorrents(torrentAnime, selected, language, subtitlesOn, ::frenchSubtitleOptions, ::publish)
+            }.also { publish(it) }
+        } else null
+        val vidJob = if (!limitedToReferences) async {
+            safeAttempt(emptyList<VideoSource>()) {
+                val enrichedAnime = metadataJob.await()
+                val animeNative = if (aniListLookup != null) {
+                    try { withTimeout(6_000) { aniListLookup.await() }?.let { resolveVidriftNativeSources(anime, selected, language, it) }.orEmpty() }
+                    catch (error: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); emptyList() }
+                } else emptyList()
+                if (!isProviderEnabled("Vidrift")) emptyList() else {
+                    // Only a Vidrift track whose API really resolves (HLS, audio, subtitles) is listed.
+                    val candidates = resolveVidriftNativeSources(enrichedAnime, selected, language) + animeNative
+                    coroutineScope { candidates.map { candidate -> async { withTimeoutOrNull(10_000) { resolveVidriftStream(candidate) } } }.awaitAll().filterNotNull() }
+                        .also { found ->
+                            // Its API answers 403 to the app today: say so in Sources rather than "intégré".
+                            if (candidates.isNotEmpty() && found.isEmpty() && health["Vidrift"]?.startsWith("✓") != true)
+                                health["Vidrift"] = "⚠ Le site refuse la lecture intégrée pour le moment"
+                            else if (found.isNotEmpty()) health["Vidrift"] = "✓ Lecture native confirmée"
+                        }
+                }
+            }.also { publish(it) }
+        } else null
+        val extraRefs = async {
+        if (limitedToReferences) return@async emptyList<MediaReference>()
+        val enrichedAnime = metadataJob.await()
+        val discovered = if (animation && language in listOf("VF", "VOSTFR") &&
             known.none { it.provider == "Animes-Sama" } && isProviderEnabled("Animes-Sama")) {
-            attempt("Animes-Sama", emptyList<MediaReference>(), 6_000) {
-                com.streamflixreborn.streamflix.providers.AnimesSamaProvider.search(anime.title).filterIsInstance<TvShow>()
-                    .filter { CatalogIdentity.title(it.title) == CatalogIdentity.title(anime.title) }
-                    .map { MediaReference("Animes-Sama", it.id, "Série") }
+            // Found once, reused for every episode and season: the site is often slow behind its
+            // anti-bot check, and a timed-out search used to leave a whole season without source.
+            val titleKey = CatalogIdentity.title(anime.title)
+            animeSamaRefs[titleKey] ?: run {
+                var found = emptyList<MediaReference>()
+                for (budget in listOf(9_000L, 14_000L)) {
+                    found = attempt("Animes-Sama", emptyList<MediaReference>(), budget) {
+                        com.streamflixreborn.streamflix.providers.AnimesSamaProvider.search(anime.title).filterIsInstance<TvShow>()
+                            .filter { titleMatchesAliases(anime, it.title) }
+                            .map { MediaReference("Animes-Sama", it.id, "Série", CatalogIdentity.seasonNumber(it.title, anime.title)) }
+                    }
+                    if (found.isNotEmpty()) break
+                }
+                found.also { if (it.isNotEmpty()) animeSamaRefs[titleKey] = it }
             }
         } else emptyList()
-        val refs = interleaveReferences(known + discovered)
-        val partialLock = Mutex()
-        val available = mutableListOf<VideoSource>()
-        val sources = (withTimeoutOrNull(45_000L) {
-            refs.filter { isProviderEnabled(it.provider) }.map { ref -> async {
+        val fallback = if (enrichedAnime.tag in listOf("Film", "Série") && !enrichedAnime.isLiveContent())
+            fallbackReferences(enrichedAnime, known + discovered, selected.seasonNumber) else emptyList()
+        (discovered + fallback).filter { it !in known }
+        }
+        val refs = interleaveReferences(known).filter { anime.tag != "Série" || (referenceMatchesSeason(it, anime.title, selected.seasonNumber) &&
+            SeparateSeasons.allows(anime, selected.seasonNumber, it)) }
+        Log.d("TvSama", "ResolveSources refs=${refs.joinToString { it.provider + (if (isProviderEnabled(it.provider)) "" else "(off)") }}")
+        // A native provider failure (WebView renderer Error, OOM-adjacent) must not abort
+        // the whole resolution before the torrent fallback runs: degrade to no web source.
+        try {
+            withTimeoutOrNull(45_000L) {
+                val resolveRef: suspend (MediaReference) -> List<VideoSource> = { ref ->
             attempt(ref.provider, emptyList<VideoSource>(), 35_000) {
                 val p = owner(ref.provider)
-                val matching = detailRequests.withPermit {
+                val matching = detailRequests.withAbandonablePermit {
                     loadProviderDetails(anime.copy(id = ref.id, provider = ref.provider,
                         tag = ref.tag, episodes = emptyList(), references = listOf(ref)))
                 }
-                if (!editionMatches(anime, matching)) return@attempt emptyList()
+                if (anime.tag == "Série" && !referenceMatchesSeason(MediaReference(ref.provider, matching.title, ref.tag), anime.title, selected.seasonNumber)) {
+                    Log.d("TvSama", "Src ${ref.provider}: saison publiée ${matching.title} différente de S${selected.seasonNumber}")
+                    return@attempt emptyList()
+                }
+                if (!editionMatches(anime, matching)) { Log.d("TvSama", "Src ${ref.provider}: édition rejetée (${matching.title} ${matching.year})"); return@attempt emptyList() }
                 val candidates = episodeCandidates(matching.episodes, selected, language)
-                if (candidates.isEmpty()) return@attempt emptyList()
+                if (candidates.isEmpty()) { Log.d("TvSama", "Src ${ref.provider}: aucun épisode S${selected.seasonNumber}E${selected.number} en $language (${matching.episodes.size} chargés ; exemple=${matching.episodes.take(3).joinToString { "S${it.seasonNumber}E${it.number}:${it.language}" }})"); return@attempt emptyList() }
                 val collected = mutableListOf<VideoSource>()
                 for (ep in candidates) {
                 val type: Video.Type = if (matching.tag == "Film") Video.Type.Movie(matching.id, matching.title, matching.year?.toString().orEmpty(), matching.poster, matching.imdbId)
                     else Video.Type.Episode(ep.id, ep.number, ep.title, ep.poster, ep.description,
                         Video.Type.Episode.TvShow(matching.id, matching.title, matching.poster, matching.banner, matching.year?.toString(), matching.imdbId),
                         Video.Type.Episode.Season(ep.seasonNumber, "Saison ${ep.seasonNumber}"))
-                val servers = requests.withPermit { serversFor(p, matching, ep, type, refresh) }
+                val servers = requests.withAbandonablePermit { serversFor(p, matching, ep, type, refresh) }
                     .sortedByDescending { server -> languageHint(server.name) == language }
+                Log.d("TvSama", "Src ${ref.provider}: ${servers.size} serveurs ${servers.joinToString { it.name }.take(200)}")
+
                 // A published player is only a capture input. It is never exposed as a
                 // playable source: the list may contain native HLS/DASH/MP4 only.
-                val providerExtractors = Semaphore(if (refs.count { isProviderEnabled(it.provider) } == 1) 4 else 2)
+                val providerExtractors = Semaphore(if (refs.count { isProviderEnabled(it.provider) } == 1) 4
+                    else if (LowResourceDevice.isLowResource(StreamFlixApp.instance)) 1 else 2)
                 val extracted = coroutineScope { servers.map { server -> async {
-                    providerExtractors.withPermit { extractors.withPermit {
                         try {
                             withTimeout(35_000) {
                                 val label = "${server.name} ${ep.language.takeUnless { it == "UNKNOWN" }.orEmpty()}"
-                                val serverLanguage = languageHint(server.name)
-                                if (serverLanguage != null && serverLanguage != language) return@withTimeout null
-                                val video = withContext(com.streamflixreborn.streamflix.utils.ExtractionProvider(p)) {
-                                    // Coflix resolves its API and then the original host, each with its own HTTP budget.
-                                    withTimeout(if (p.name == "Coflix") 24_000 else 12_000) { p.getVideo(server) }
-                                }
+                                // French anime sites label hardsubbed players "VO": that is VOSTFR, never another language.
+                                val frenchAnimeSite = p is TvSamaAnimeProvider || p.name in FRENCH_ANIME_PROVIDERS
+                                val serverLanguage = languageHint(server.name).let { if (it == "VO" && frenchAnimeSite) "VOSTFR" else it }
+                                if (serverLanguage != null && serverLanguage != language &&
+                                    !(serverLanguage == "VO" && language == "VOSTFR" && subtitlesOn)) return@withTimeout null
+                                if (!attemptedPlayers.add("${p.name}|${server.src}|${serverLanguage.orEmpty()}"))
+                                    return@withTimeout null
+                                val video = providerExtractors.withPermit { extractors.withPermit {
+                                    withContext(com.streamflixreborn.streamflix.utils.ExtractionProvider(p)) {
+                                        // Coflix resolves its API and then the original host, each with its own HTTP budget.
+                                        withTimeout(if (p.name == "Coflix") 24_000 else 12_000) { p.getVideo(server) }
+                                    }
+                                } }
                                 val rawLang = (serverLanguage ?: detectLanguage(label, video, p)).let { known ->
                                     if (known != "UNKNOWN") known else languageHint(runCatching { java.net.URI(matching.id.substringBefore('#')).path.orEmpty().substringAfterLast('/') }.getOrDefault("")) ?: "UNKNOWN"
                                 }
-                                val lang = if (rawLang != "UNKNOWN") rawLang else when {
-                                    p.name.equals("Vostfree", true) -> "VOSTFR"
-                                    p.name in setOf("FrenchStream", "FrenchStreaming", "Wiflix", "WarFlix", "Coflix") -> "VF"
-                                    ep.title.contains("vostfr", true) || matching.id.contains("vostfr", true) || server.name.contains("vostfr", true) -> "VOSTFR"
-                                    ep.title.contains("vf", true) || matching.id.contains("vf", true) || server.name.contains("vf", true) -> "VF"
-                                    p.language == "fr" && language in listOf("VF", "VOSTFR") -> language
-                                    else -> "UNKNOWN"
+                                val publishedLabel = "${ep.title} ${matching.id} ${server.name}"
+                                val explicitVo = declaresOriginalVersion(publishedLabel, matching.originalLanguage ?: anime.originalLanguage)
+                                val frenchNativeSubtitles = video.subtitles.filter { french(it.label) }.map {
+                                    VideoSubtitle(it.file, "fr", it.label,
+                                        if (it.file.substringBefore('?').endsWith(".srt")) "application/x-subrip" else "text/vtt")
                                 }
-                                if (!acceptsMediaLanguage(language, lang)) return@withTimeout null
-                                if (!video.source.startsWith("http")) return@withTimeout null
+                                // Keep extractor permits available while OpenSubtitles responds.
+                                val sidecar = if (language == "VOSTFR" && subtitlesOn && explicitVo && frenchNativeSubtitles.isEmpty())
+                                    frenchSubtitleOptions() else emptyList()
+                                val originalVoWithFrenchSubs = language == "VOSTFR" && explicitVo &&
+                                    (frenchNativeSubtitles.isNotEmpty() || sidecar.isNotEmpty())
+                                val lang = if (originalVoWithFrenchSubs) "VOSTFR" else if (rawLang != "UNKNOWN") rawLang else sourceLanguageFallback(
+                                    publishedLabel, p.name, p.language, language)
+                                if (!acceptsMediaLanguage(language, lang)) { Log.d("TvSama", "Src ${p.name}/${server.name}: langue $lang refusée"); return@withTimeout null }
+                                if (!video.source.startsWith("http")) { Log.d("TvSama", "Src ${p.name}/${server.name}: URL non http ${video.source.take(60)}"); return@withTimeout null }
                                 val raw = VideoSource(server.name.ifBlank { p.name }, video.source, lang, declaredQuality(server.name), p.name,
-                                    video.headers.orEmpty(), video.subtitles.filter { french(it.label) }.map {
-                                        VideoSubtitle(it.file, "fr", it.label, if (it.file.substringBefore('?').endsWith(".srt")) "application/x-subrip" else "text/vtt")
-                                    }, video.type, serverId = server.id)
-                                val isFrenchAnimeProvider = p is TvSamaAnimeProvider ||
-                                    p.name in setOf("Anime-Sama", "Animes-Sama", "FRAnime", "Vostfree", "Voiranime", "AnimeKO", "AnimeSite", "Anime-Ultime", "MyFluneo", "FrenchManga")
+                                    video.headers.orEmpty(), (frenchNativeSubtitles + sidecar).distinctBy { it.url }, video.type,
+                                    serverId = server.id, originalLanguage = matching.originalLanguage ?: anime.originalLanguage)
+                                // Movix relays Anime-Sama players ("Anime …"): hardsubbed like the site itself.
+                                val isFrenchAnimeProvider = frenchAnimeSite || p.name == "Movix" && server.name.startsWith("Anime ")
                                 val hls = raw.mimeType?.contains("mpegurl", true) == true ||
                                     raw.url.substringBefore('?').endsWith(".m3u8", true)
                                 if (lang == "VOSTFR" && raw.subtitles.isEmpty() && !(hls && hlsDeclaresFrenchSubtitles(raw)) && !isFrenchAnimeProvider)
                                     return@withTimeout null
-                                probe(raw, matching.isLiveContent()).takeIf { it.reachable }?.also { usable ->
-                                    partialLock.withLock {
-                                        available += usable
-                                        val partial = rankSources(available.distinctBy { "${it.url}|${it.language}" }, language)
-                                        if (health[p.name]?.startsWith("✓") != true) health[p.name] = "○ Vidéo trouvée · lecture à confirmer en la lançant"
-                                        onPartial?.invoke(partial)
-                                    }
-                                }
+                                providerExtractors.withPermit { extractors.withPermit {
+                                    probe(raw, matching.isLiveContent())
+                                } }.takeIf { it.reachable }?.also { usable ->
+                                    partialLock.withLock { available += usable }
+                                    if (health[p.name]?.startsWith("✓") != true) health[p.name] = "○ Vidéo trouvée · lecture vérifiée au lancement"
+                                    notifySources()
+                                } ?: run { Log.d("TvSama", "Src ${p.name}/${server.name}: flux rejeté par la validation ${raw.url.take(100)}"); null }
                             }
-                        } catch (e: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); null }
+                        } catch (e: TimeoutCancellationException) { Log.d("TvSama", "Src ${p.name}/${server.name}: délai dépassé"); currentCoroutineContext().ensureActive(); null }
                         catch (e: CancellationException) { throw e }
                         catch (e: Exception) {
+                            Log.d("TvSama", "Src ${p.name}/${server.name}: échec ${e.javaClass.simpleName} ${e.message?.take(120)}")
                             if (protectedAccess(e.message) && health[p.name]?.startsWith("✓") != true)
-                                health[p.name] = "⚠ Validation du site requise · ouvrez « Accès »"
+                                health[p.name] = "⚠ Validation du site requise · ouvrez « Ouvrir le site »"
                             null
                         }
-                    } }
                 } }.awaitAll().filterNotNull() }
                 collected += extracted
+                Log.d("TvSama", "Src ${ref.provider}: ${extracted.size} source(s) natives")
+
                 if (extracted.isEmpty()) {
                     // A published player is used only as a hidden capture input. If no native
                     // media request is captured, the provider contributes no source.
@@ -899,12 +1240,9 @@ class StreamFlixProviderManager private constructor() {
                             val candidate = withTimeout(8_000) { resolveLiveWebPlayer(activity, server.src, p.baseUrl) }
                                 .copy(name = server.name, provider = p.name, language = lang, serverId = server.id)
                             val validated = probe(candidate, matching.isLiveContent()).takeIf { it.reachable } ?: continue
-                            partialLock.withLock {
-                                available += validated
-                                val partial = rankSources(available.distinctBy { "${it.url}|${it.language}" }, language)
-                                if (health[p.name]?.startsWith("✓") != true) health[p.name] = "○ Vidéo trouvée · lecture à confirmer en la lançant"
-                                onPartial?.invoke(partial)
-                            }
+                            partialLock.withLock { available += validated }
+                            if (health[p.name]?.startsWith("✓") != true) health[p.name] = "○ Vidéo trouvée · lecture vérifiée au lancement"
+                            notifySources()
                             collected += validated
                             break
                         } catch (e: TimeoutCancellationException) { currentCoroutineContext().ensureActive() }
@@ -915,32 +1253,28 @@ class StreamFlixProviderManager private constructor() {
                 }
                 collected
             }
-        } }.awaitAll().flatten()
-        } ?: emptyList()) + partialLock.withLock { available.toList() }
-        val animeNative = if (aniListLookup != null) {
-            try { withTimeout(6_000) { aniListLookup.await() }?.let { resolveVidriftNativeSources(anime, selected, language, it) }.orEmpty() }
-            catch (error: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); emptyList() }
-            catch (error: CancellationException) { throw error }
-            catch (_: Exception) { emptyList() }
-        } else emptyList()
-        val vidNative = if (isProviderEnabled("Vidrift")) {
-            val candidates = resolveVidriftNativeSources(enrichedAnime, selected, language) + animeNative
-            // Ne proposer une source Vidrift que si la piste existe réellement :
-            // résolvez l'API Vidrift pour confirmer le flux (URL HLS, audio, sous-titres)
-            // avant de l'afficher dans la liste. Une source qui ne résout pas est écartée.
-            coroutineScope {
-                candidates.map { candidate ->
-                    async {
-                        withTimeoutOrNull(10_000) { resolveVidriftStream(candidate) }
-                    }
-                }.awaitAll().filterNotNull()
+        }
+                val first = refs.filter { isProviderEnabled(it.provider) }.map { ref -> async { resolveRef(ref) } }
+                val more = extraRefs.await().filter { isProviderEnabled(it.provider) && (anime.tag != "Série" ||
+                    (referenceMatchesSeason(it, anime.title, selected.seasonNumber) && SeparateSeasons.allows(anime, selected.seasonNumber, it))) }.map { ref -> async { resolveRef(ref) } }
+                (first + more).awaitAll().flatten()
             }
-        } else emptyList()
+        } catch (e: CancellationException) { throw e
+        } catch (_: Exception) {
+            // Keep the sources already published by the other providers.
+        } catch (_: LinkageError) {
+            // A missing native extractor must not discard the other providers.
+        }
+        vidJob?.await()
+        torrentJob?.await()
+        // ------------------------------------------------
+
         // Never relabel an unconfirmed reader: a VO page hidden behind a VF label is exactly
         // what makes the wrong audio start. Only explicitly matching languages survive.
-        val verified = rankSources((sources + vidNative).distinctBy { "${it.url}|${it.headers}|${it.language}" }, language)
-            .filter { it.language == language }
-        if (verified.none { it.reachable && it.mimeType != VIDRIFT_MIME_TYPE } && !refresh) {
+        val verified = rankedAvailable()
+        // A torrent candidate already gives the user a playable path. Repeating every
+        // web provider just because the torrent is not HTTP-probed stalls the fiche.
+        if (verified.isEmpty() && !refresh && !limitedToReferences) {
             val previousAddresses = refs.associate { it.provider to sourceUrl(it.provider) }
             try { withTimeout(8_000) { refreshDirectory(force = false) } }
             catch (e: TimeoutCancellationException) { currentCoroutineContext().ensureActive() }
@@ -949,12 +1283,98 @@ class StreamFlixProviderManager private constructor() {
             if (previousAddresses.any { (name, address) -> sourceUrl(name) != address })
                 return@withContext resolveSources(anime, selected, language, refresh = true, onPartial = onPartial)
         }
-        streamCache[cacheKey] = System.currentTimeMillis() to verified
+        // A transient provider outage must not turn a failed search into a two-minute
+        // negative cache entry. The next attempt should be allowed to query again.
+        if (verified.isNotEmpty()) {
+            evict(streamCache, 128)
+            streamCache[cacheKey] = System.currentTimeMillis() to verified
+        }
+        else streamCache.remove(cacheKey)
         verified
     }
+    /**
+     * Query the missing French providers and retain matches even if another provider times out.
+     */
+    private suspend fun fallbackReferences(anime: Anime, known: List<MediaReference>, seasonNumber: Int): List<MediaReference> = coroutineScope {
+        val present = known.map { it.provider }.toSet()
+        val wanted = FRENCH_FALLBACK_PROVIDERS.filter { it !in present && isProviderEnabled(it) }
+            .mapNotNull { name -> providers.firstOrNull { it.name == name } }
+            .filter { if (anime.tag == "Film") Provider.supportsMovies(it) else Provider.supportsTvShows(it) }
+        val query = if (anime.tag == "Série") CatalogIdentity.numberedBase(anime.title) else anime.title
+        val queries = (listOfNotNull(anime.localizedTitles["fr"]) +
+            TitleAliases.exactVariants(query).drop(1).take(1) + query)
+            .filter(String::isNotBlank).distinctBy { it.trim().lowercase() }
+        val searched = java.util.concurrent.ConcurrentLinkedQueue<MediaReference>()
+        withTimeoutOrNull(6_000) {
+            wanted.map { provider -> launch {
+                attempt(provider.name, Unit, 6_000) {
+                    for (title in queries) {
+                        val cards = requests.withAbandonablePermit { provider.search(title, 1) }.mapNotNull { item -> when (item) {
+                            is Movie -> movie(item, provider.name)
+                            is TvShow -> show(item, provider.name)
+                            else -> null
+                        } }.filter { it.tag == anime.tag }
+                        val match = relatedCatalogueMatches(anime, cards).firstOrNull {
+                            anime.tag != "Série" || (referenceMatchesSeason(MediaReference(provider.name, it.id, it.tag), anime.title, seasonNumber) &&
+                                referenceMatchesSeason(MediaReference(provider.name, it.title, it.tag), anime.title, seasonNumber))
+                        } ?: continue
+                        searched.add(MediaReference(provider.name, match.id, match.tag,
+                            match.references.firstOrNull { it.provider == provider.name && it.id == match.id }?.seasonHint
+                                ?: CatalogIdentity.seasonNumber(match.title, anime.title)))
+                        break
+                    }
+                }
+            } }.joinAll()
+        }
+        val discoveredId = searched.mapNotNull { tmdbId(it.provider, it.id) }.distinct().singleOrNull()
+        val tmdb = (anime.tmdbId ?: discoveredId)?.takeIf { it > 0 }
+        val tmdbKeyed = tmdb?.takeIf { "Frembed" !in present && isProviderEnabled("Frembed") }
+            ?.let { listOf(MediaReference("Frembed", it.toString(), anime.tag)) }.orEmpty() +
+            // StreamFlix is keyed by TMDb id too: a film needs no title search there.
+            tmdb?.takeIf { anime.tag == "Film" && "StreamFlix" !in present && isProviderEnabled("StreamFlix") }
+                ?.let { listOf(MediaReference("StreamFlix", com.streamflixreborn.streamflix.providers.StreamFlixSiteProvider.movieId(it), "Film")) }.orEmpty()
+        (tmdbKeyed + searched).also { if (it.isNotEmpty()) Log.d("TvSama", "ResolveSources repli +${it.joinToString { r -> r.provider }}") }
+    }
+
     suspend fun getStreamsForEpisode(anime: Anime, episode: Episode, language: String = "VF") = resolveSources(anime, episode, language)
     suspend fun getStreamsForAnime(anime: Anime) = resolveSources(anime)
     suspend fun getAllStreamsForAnime(anime: Anime) = resolveSources(anime)
+
+    /**
+     * Résout les sources torrent Torrentio, indépendamment des providers de streaming.
+     * Cette fonction est appelée même quand aucun épisode n'a pu être chargé (tous les
+     * sites externes en panne), afin que les torrents restent une source de secours fiable.
+     * Applique la règle métier VF : si l'utilisateur demande la VF et qu'aucun torrent VF
+     * n'existe, aucun torrent n'est retourné.
+     */
+    /** Retourne true si les sources torrent sont activées dans les préférences. */
+    private fun torrentsEnabled(): Boolean =
+        preferences.getBoolean("torrents_enabled", true)
+
+    private suspend fun resolveTorrents(anime: Anime, episode: Episode?, language: String, subtitlesOn: Boolean,
+        frenchSubtitles: suspend () -> List<VideoSubtitle>, onPartial: suspend (List<VideoSource>) -> Unit): List<VideoSource> {
+        if (!torrentsEnabled()) {
+            crashLog("Torrentio", "Sources torrent désactivées par l'utilisateur", null)
+            return emptyList()
+        }
+        crashLog("Torrentio", "Résolution Torrentio pour ${anime.title} (langue=$language, imdbId=${anime.imdbId ?: "null"}, tmdbId=${anime.tmdbId ?: "null"})", null)
+        Log.d("TvSama", "Torrentio DÉBUT ${anime.title} langue=$language imdbId=${anime.imdbId ?: "null"} tmdbId=${anime.tmdbId ?: "null"}")
+        val candidates = runCatching {
+            fr.nekotv.torrent.StremioManifestParser.parseSources(preferences, anime, episode, language,
+                includeVo = language == "VOSTFR" && subtitlesOn)
+        }.getOrElse { emptyList<VideoSource>() }
+        crashLog("Torrentio", "${candidates.size} source(s) brute(s) pour ${anime.title}", null)
+        val direct = fr.nekotv.torrent.StreamQualityPicker.filterAndRank(
+            candidates, allowedLanguages = setOf(language))
+        val originalVersions = if (language == "VOSTFR" && subtitlesOn) candidates.filter { it.language == "VO" } else emptyList()
+        if (direct.isNotEmpty() && originalVersions.isNotEmpty()) onPartial(direct)
+        val sidecar = if (originalVersions.isNotEmpty()) frenchSubtitles() else emptyList()
+        val subtitledVo = subtitledOriginalSources(originalVersions, sidecar, anime.originalLanguage)
+        val filtered = fr.nekotv.torrent.StreamQualityPicker.filterAndRank(
+            direct + subtitledVo, allowedLanguages = setOf(language))
+        crashLog("Torrentio", "${filtered.size} source(s) après filtrage (langue=$language)", null)
+        return filtered.map { it.copy(originalLanguage = anime.originalLanguage) }
+    }
     private fun french(label: String) = Regex("(?i)french|français|francais|\\bfr\\b|vostfr").containsMatchIn(label)
     private fun episodeLanguage(title: String, overview: String, providerLanguage: String): String {
         val value = "$title $overview"
@@ -967,9 +1387,16 @@ class StreamFlixProviderManager private constructor() {
     private fun detectLanguage(label: String, video: Video, provider: Provider): String =
         if (provider is IptvProvider && provider.language == "fr") "VF"
         else mediaLanguage(label, video.subtitles.map { it.label })
-    private fun qualityScore(q: String) = when(q) { "4K" -> 4; "1080p" -> 3; "720p" -> 2; "480p" -> 1; else -> 0 }
+    private fun qualityScore(q: String) = when(q) { "1080p" -> 4; "720p" -> 3; "4K" -> 2; "480p" -> 1; else -> 0 }
     /** Native confirmed readers first, then Vidrift, then uqload. */
     private fun reliabilityRank(source: VideoSource): Int = when {
+        source.provider == "Torrentio" -> when {
+            // A French track still to be confirmed comes after every confirmed version.
+            source.name.endsWith(fr.nekotv.torrent.UNVERIFIED_FRENCH_AUDIO) -> 4
+            source.seeders >= 20 -> 1
+            source.seeders >= 5 -> 2
+            else -> 3
+        }
         source.mimeType == VIDRIFT_MIME_TYPE -> 2
         source.name.contains("uqload", true) || source.url.contains("uqload", true) -> 1
         else -> 0
@@ -981,7 +1408,7 @@ class StreamFlixProviderManager private constructor() {
      * inside equal ranks.
      */
     internal fun rankSources(sources: List<VideoSource>, requestedLanguage: String? = null) =
-        sources.filterNot { it.url in rejectedShortMedia }.sortedWith(
+        sources.filterNot { it.url in rejectedShortMedia || (requestedLanguage != null && it.language != requestedLanguage) }.sortedWith(
         compareBy<VideoSource> { !it.reachable }
             .thenBy { requestedLanguage != null && it.language != requestedLanguage }
             .thenBy { it.language == "UNKNOWN" }
@@ -995,7 +1422,9 @@ class StreamFlixProviderManager private constructor() {
     private suspend fun probe(source: VideoSource, live: Boolean = false): VideoSource = withContext(Dispatchers.IO) {
         if (source.url in rejectedShortMedia) return@withContext source.copy(latencyMs = -1, reachable = false)
         val started = System.nanoTime()
-        val checked = validateLiveSource(source, minimumVodDurationMs = if (live) 0 else 25_000, verifyLanguage = !live)
+        val checked = validateLiveSource(source, minimumVodDurationMs = if (live) 0 else 25_000, verifyLanguage = !live) { reason ->
+            Log.d("TvSama", "Validation ${source.provider}/${source.name}: $reason")
+        }
         if (checked == null || source.url in rejectedShortMedia) source.copy(latencyMs = -1, reachable = false)
         else checked.copy(latencyMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L))
     }
@@ -1008,13 +1437,15 @@ class StreamFlixProviderManager private constructor() {
         return com.streamflixreborn.streamflix.utils.ArtworkRequestHeaders.withHeaders(url,
             referer = base, userAgent = com.streamflixreborn.streamflix.utils.NetworkClient.USER_AGENT).orEmpty()
     }
-    private fun releaseDate(date: Calendar?) = date?.let {
+    private fun releaseDate(date: Calendar?) = date?.takeUnless { it.get(Calendar.MONTH) == Calendar.JANUARY && it.get(Calendar.DAY_OF_MONTH) == 1 }?.let {
         java.time.LocalDate.of(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)).toString()
     }
     private fun tmdbId(provider: String, id: String): Int? = when (provider) {
         "WarFlix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
         // Movix is backed by TMDb and publishes the TMDb id directly.
         "Movix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
+        // StreamFlix's film ids are TMDb ids: …/movie/27205.
+        "StreamFlix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
         else -> null
     }
     private fun movie(m: Movie, provider: String) = Anime(m.title, "Film", listOf(Episode("Film", m.overview.orEmpty(), emptyList(), m.id, 1, 1, artwork(m.poster, provider))),
@@ -1026,8 +1457,9 @@ class StreamFlixProviderManager private constructor() {
         popularity = if (provider == "WarFlix") com.streamflixreborn.streamflix.providers.WarFlixProvider.signals(m.id)?.popularity ?: 0.0 else 0.0,
         voteCount = if (provider == "WarFlix") com.streamflixreborn.streamflix.providers.WarFlixProvider.signals(m.id)?.votes ?: 0 else 0)
     private fun show(t: TvShow, provider: String) = Anime(t.title, "Série", emptyList(), t.id, artwork(t.poster, provider), TvSamaAnimeProvider.cleanSynopsis(t.overview),
-        t.released?.get(Calendar.YEAR), t.genres.map { it.name }, provider, artwork(t.banner, provider), listOf(MediaReference(provider, t.id, "Série")), t.imdbId,
-        firstAired = releaseDate(t.released), rating = t.rating ?: 0.0,
+        t.released?.get(Calendar.YEAR), t.genres.map { it.name }, provider, artwork(t.banner, provider),
+        listOf(MediaReference(provider, t.id, "Série", CatalogIdentity.seasonNumber(t.title, CatalogIdentity.numberedBase(t.title)))), t.imdbId,
+        firstAired = releaseDate(t.released).takeUnless { provider.startsWith("StreamingCommunity") && it?.endsWith("-01-01") == true }, rating = t.rating ?: 0.0,
         tmdbId = tmdbId(provider, t.id),
         originalLanguage = if (provider == "WarFlix") com.streamflixreborn.streamflix.providers.WarFlixProvider.originalLanguage(t.id) else null,
         popularity = if (provider == "WarFlix") com.streamflixreborn.streamflix.providers.WarFlixProvider.signals(t.id)?.popularity ?: 0.0 else 0.0,
@@ -1036,7 +1468,17 @@ class StreamFlixProviderManager private constructor() {
 }
 
 data class ExternalSource(val name: String, val url: String, val limitation: String = "Lien externe · pas de catalogue intégré")
-data class MediaReference(val provider: String, val id: String, val tag: String)
+data class MediaReference(val provider: String, val id: String, val tag: String, val seasonHint: Int? = null)
+/** TVmaze's changes to [base] win; every other field comes from the TMDb enrichment of [base]. */
+internal fun mergeEnrichments(base: Anime, series: Anime, tmdb: Anime): Anime {
+    fun <T> pick(field: (Anime) -> T): T = if (field(series) != field(base)) field(series) else field(tmdb)
+    return series.copy(tmdbId = pick { it.tmdbId }, originalLanguage = pick { it.originalLanguage }, poster = pick { it.poster },
+        banner = pick { it.banner }, description = pick { it.description }, year = pick { it.year }, genres = pick { it.genres },
+        imdbId = pick { it.imdbId }, firstAired = pick { it.firstAired }, lastAired = pick { it.lastAired }, endDate = pick { it.endDate },
+        status = pick { it.status }, metadataUrl = pick { it.metadataUrl }, localizedTitles = pick { it.localizedTitles },
+        aliases = (series.aliases + tmdb.aliases).distinct())
+}
+
 internal fun episodeCandidates(episodes: List<Episode>, selected: Episode, language: String): List<Episode> {
     val exactMatches = episodes.filter { it.number == selected.number && it.seasonNumber == selected.seasonNumber }
     val candidates = if (exactMatches.isNotEmpty()) exactMatches else {
@@ -1056,14 +1498,24 @@ internal fun episodeCandidates(episodes: List<Episode>, selected: Episode, langu
 }
 
 internal fun interleaveReferences(references: List<MediaReference>): List<MediaReference> {
-    val grouped = references.distinct().groupBy { it.provider }.values.sortedBy { it.first().provider == "WarFlix" }
+    val grouped = references.distinctBy { Triple(it.provider, it.id, it.tag) }
+        .groupBy { it.provider }.values.sortedBy { it.first().provider == "WarFlix" }
     return (0 until (grouped.maxOfOrNull { it.size } ?: 0)).flatMap { index -> grouped.mapNotNull { it.getOrNull(index) } }
 }
+internal fun referenceMatchesSeason(reference: MediaReference, seriesTitle: String, seasonNumber: Int): Boolean =
+    (reference.seasonHint ?: CatalogIdentity.seasonNumber(reference.id.replace('-', ' ').replace('_', ' '), seriesTitle))
+        ?.let { it == seasonNumber } ?: true
+internal fun editionYear(expected: Anime, loaded: Anime): Int? =
+    CatalogIdentity.effectiveYear(loaded).takeUnless {
+        expected.tag == "Série" && loaded.tag == "Série" &&
+            CatalogIdentity.seasonNumber(loaded.title, expected.title) != null &&
+            CatalogIdentity.title(loaded.title) == CatalogIdentity.title(expected.title)
+    }
 internal fun sourceFailureStatus(message: String?): String = when {
     Regex("(?i)captcha|cloudflare|validation|à valider|accès protégé|antibot").containsMatchIn(message.orEmpty()) ->
-        "⚠ Validation du site requise · ouvrez « Accès »"
+        "⚠ Validation du site requise · ouvrez « Ouvrir le site »"
     Regex("(?i)\\b403\\b|\\b401\\b").containsMatchIn(message.orEmpty()) ->
-        "⚠ Accès refusé par le site · essayez « Accès »"
+        "⚠ Accès refusé par le site · essayez « Ouvrir le site »"
     Regex("(?i)\\b404\\b").containsMatchIn(message.orEmpty()) ->
         "⚠ Page introuvable · actualisez les adresses et catalogues"
     Regex("(?i)\\b429\\b").containsMatchIn(message.orEmpty()) ->
@@ -1072,11 +1524,20 @@ internal fun sourceFailureStatus(message: String?): String = when {
     else -> "⚠ Connexion au site impossible · réessayez plus tard"
 }
 internal fun additionalProviderReferences(previous: Anime, current: Anime): List<MediaReference> {
-    val known = previous.references.map { it.provider }.toSet() + previous.provider
-    return current.references.filter { it.provider !in known }
+    val known = previous.references.toSet() + MediaReference(previous.provider, previous.id, previous.tag)
+    return current.references.filter { candidate -> known.none {
+        it.provider == candidate.provider && it.id == candidate.id && it.tag == candidate.tag
+    } }
+}
+internal fun titleMatchesAliases(target: Anime, candidate: String): Boolean {
+    val titles = (listOf(target.title) + target.aliases + TitleAliases.exactVariants(target.title))
+        .map(CatalogIdentity::title).toSet()
+    return CatalogIdentity.title(candidate) in titles
 }
 internal fun relatedCatalogueMatches(target: Anime, cards: List<Anime>): List<Anime> {
-    val titles = (target.aliases + target.title).map(CatalogIdentity::title).filter(String::isNotBlank).toSet()
+    // Curated aliases (TitleAliases) connect the same work published under different names
+    // (e.g. "The Disastrous Life of Saiki K." on WarFlix and "Saiki Kusuo" on Anime-Sama).
+    val titles = (target.aliases + target.title + TitleAliases.exactVariants(target.title)).map(CatalogIdentity::title).filter(String::isNotBlank).toSet()
     val references = (target.references + MediaReference(target.provider, target.id, target.tag)).toSet()
     fun sameIdentity(card: Anime) = CatalogIdentity.shareExternalId(target, card) ||
         (card.references + MediaReference(card.provider, card.id, card.tag)).any { it in references }
@@ -1107,7 +1568,8 @@ internal fun relatedCatalogueMatches(target: Anime, cards: List<Anime>): List<An
             (CatalogIdentity.isMovieTitle(card.title) || CatalogIdentity.isMovieTitle(target.title))
         (card.tag == target.tag || filmish) && yearAccepts(card) && (sameIdentity(card) || nameMatch)
     }
-    return (if (targetYear == null && matched.mapNotNull(::effectiveYearOf).distinct().size > 1)
+    return (if (targetYear == null && (target.tag == "Film" || matched.any { it.tag == "Film" }) &&
+        matched.mapNotNull(::effectiveYearOf).distinct().size > 1)
         matched.filter(::sameIdentity) else matched).distinctBy { "${it.provider}|${it.id}|${it.tag}" }
 }
 
@@ -1129,6 +1591,25 @@ data class VideoSubtitle(val url: String, val language: String = "fr", val label
 data class VideoSource(val name: String, val url: String, val language: String, val quality: String, val provider: String,
     val headers: Map<String, String> = emptyMap(), val subtitles: List<VideoSubtitle> = emptyList(), val mimeType: String? = null,
     val latencyMs: Long = -1, val reachable: Boolean = true, val serverId: String = "",
-    val originalLanguage: String? = null)
+    val originalLanguage: String? = null, val fileIndex: Int = 0, val seeders: Int = -1)
 
 internal fun Anime.isLiveContent() = isLive || tag == "Direct" || provider == "Pluto TV FR"
+
+/** French film/series catalogues queried directly when catalogue discovery missed them. */
+internal val FRENCH_FALLBACK_PROVIDERS = listOf("Coflix", "WarFlix", "FrenchStream", "FrenchStreaming", "Wiflix", "Movix", "CineAndStream", "Anime-Sama")
+
+/** French anime catalogues: hardsubbed VOSTFR, so separate French subtitle files are not required. */
+internal val FRENCH_ANIME_PROVIDERS = setOf("Anime-Sama", "Animes-Sama", "FRAnime", "Vostfree", "Voiranime", "VostAnime", "Animoflix", "AnimeKO", "AnimeSite", "Anime-Ultime", "MyFluneo", "FrenchManga")
+
+/**
+ * Sources that fit a French app: French sites (VF and VOSTFR), French TV, and two sites of
+ * original versions. Spanish, Italian, German or Polish dubs and foreign TV channels are left out:
+ * they could never pass the VF/VOSTFR gate and only slowed every search.
+ */
+internal object CoherentSources {
+    val ORIGINAL_VERSION = setOf("SFlix", "Ridomovies")
+    fun keep(name: String, language: String): Boolean {
+        val lang = language.lowercase()
+        return lang == "fr" || lang.startsWith("fr-") || lang == "multi" || name in ORIGINAL_VERSION
+    }
+}

@@ -84,6 +84,8 @@ internal fun vidriftSources(anime: Anime, episode: Episode?, language: String): 
         val path = runCatching { URI(it.id).path }.getOrNull().orEmpty()
         Regex(if (movie) "^/film/([0-9]+)/?$" else "^/series/([0-9]+)/?$").matchEntire(path)?.groupValues?.get(1)?.toIntOrNull()
     }).filter { it > 0 }.distinct()
+    // A single unambiguous id is required. When several distinct ids are published
+    // (e.g. a WarFlix reference that conflicts with the TMDb id) no link is produced.
     val id = ids.singleOrNull() ?: return emptyList()
     val original = anime.originalLanguage ?: refs.firstNotNullOfOrNull {
         com.streamflixreborn.streamflix.providers.WarFlixProvider.originalLanguage(it.id)
@@ -159,10 +161,13 @@ internal fun vidriftConfig(source: VideoSource, resumeAt: Long, television: Bool
         .put("url", Uri.parse(source.url).buildUpon().appendQueryParameter("uiScale", if (television) "1.5" else "1").build().toString())
 }
 
-/** The official Vidrift integration is a cross-origin iframe, so a direct API call can be
- *  refused. Load that iframe hidden, drive its public postMessage API, confirm the requested
- *  audio (and French subtitles for VOSTFR), then capture the HLS manifest it requests. The
- *  result then plays in TvSama's native ExoPlayer controls. */
+/** Hidden-iframe capture path: loads Vidrift's embed iframe, drives its postMessage API,
+ *  confirms the requested audio (and French subtitles for VOSTFR), then captures the HLS
+ *  manifest it requests so it can be played by TvSama's native ExoPlayer.
+ *
+ *  This iframe path is only a fallback capture. Vidrift publishes an iframe API, not a native
+ *  video URL, and TvSama's native ExoPlayer always plays the result — Vidrift's iframe UI is
+ *  never used for playback and the result is always a native HLS/DASH/MP4 stream. */
 @SuppressLint("SetJavaScriptEnabled")
 internal suspend fun resolveVidriftWebStream(context: Context, source: VideoSource): VideoSource? {
     if (source.provider != "Vidrift" || source.mimeType != VIDRIFT_MIME_TYPE) return null
@@ -403,6 +408,7 @@ internal suspend fun resolveVidriftStream(source: VideoSource): VideoSource? = w
             val setCookie = resp.header("Set-Cookie").orEmpty()
             val body = resp.body?.string().orEmpty()
             val json = runCatching { JSONObject(body) }.getOrNull()
+            if (json?.has("meta") != true) android.util.Log.d("TvSama", "Vidrift $route: API refusée (HTTP ${resp.code})")
             json?.optJSONObject("meta") to setCookie
         }
         if (meta == null) return@withContext null

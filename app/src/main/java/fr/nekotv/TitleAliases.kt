@@ -3,6 +3,9 @@ package fr.nekotv
 /** Common translated titles supplement the alternate titles supplied by catalogues. */
 object TitleAliases {
     private val groups = listOf(
+        listOf("Back to the Future", "Retour vers le futur"),
+        listOf("The Super Mario Galaxy Movie", "Super Mario Galaxy, le film", "Super Mario Galaxy - Il film"),
+        listOf("The Hunchback, Soul of Paris", "Quasimodo, l’âme de Paris", "Quasimodo, el alma de París"),
         listOf("Mushoku Tensei", "Moshoku Tensei", "Mushoku Tensei: Jobless Reincarnation", "Mushoku Tensei: Isekai Ittara Honki Dasu"),
         listOf("The Simpsons", "Les Simpson", "Les Simpsons", "Simpson"),
         listOf("Hunter x Hunter", "Hunter X Hunter", "Hunter × Hunter", "HxH", "Hunter x Hunter Kai", "ハンター×ハンター"),
@@ -29,34 +32,57 @@ object TitleAliases {
         .split(Regex("[^a-z0-9]+"))
         .filter { it.length >= 4 }
 
-    private fun similarity(a: String, b: String): Double {
+    /**
+     * Damerau–Levenshtein similarity in [0, 1]. Below [atLeast] the exact value is not needed: a
+     * length gap that already rules it out returns 0 without the quadratic pass (the distance is at
+     * least the length difference). Three rolling rows replace the full matrix.
+     */
+    internal fun similarity(a: String, b: String, atLeast: Double = 0.0): Double {
         if (a.isEmpty() || b.isEmpty()) return 0.0
-        val d = Array(a.length + 1) { IntArray(b.length + 1) }
-        for (i in 0..a.length) d[i][0] = i
-        for (j in 0..b.length) d[0][j] = j
-        for (i in 1..a.length) for (j in 1..b.length) {
-            val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
-            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-                d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + cost)
+        val longest = maxOf(a.length, b.length)
+        if (1.0 - kotlin.math.abs(a.length - b.length).toDouble() / longest < atLeast) return 0.0
+        var before = IntArray(b.length + 1)
+        var previous = IntArray(b.length + 1) { it }
+        var current = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            current[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                var value = minOf(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) value = minOf(value, before[j - 2] + cost)
+                current[j] = value
             }
+            val spare = before; before = previous; previous = current; current = spare
         }
-        return 1.0 - d[a.length][b.length].toDouble() / maxOf(a.length, b.length)
+        return 1.0 - previous[b.length].toDouble() / longest
     }
+
+    // Pure lookups over a fixed table, asked for the same titles by every comparison of a search
+    // merge: each title is worked out once (bounded, cleared when full).
+    private val variantCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private val exactCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private val canonicalCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private fun <T : Any> java.util.concurrent.ConcurrentHashMap<String, T>.memo(value: String, compute: () -> T): T =
+        this[value] ?: compute().also { if (size >= 2048) clear(); this[value] = it }
 
     private val index = groups.flatMap { group -> group.map { key(it) to group } }.toMap()
     private val tokenIndex: List<Pair<String, List<String>>> = groups.flatMap { group ->
         group.flatMap { alias -> tokens(alias).map { token -> token to group } }
     }.distinctBy { it.first to it.second.first() }
 
-    fun variants(value: String): List<String> {
+    /** Curated aliases for an exact (normalised) title only, never a fuzzy neighbour. */
+    fun exactVariants(value: String): List<String> = exactCache.memo(value) { index[key(CatalogIdentity.numberedBase(value))].orEmpty() }
+
+    fun variants(value: String): List<String> = variantCache.memo(value) { computeVariants(value) }
+
+    private fun computeVariants(value: String): List<String> {
         val k = key(CatalogIdentity.numberedBase(value))
         index[k]?.let { return it }
         if (k.length < 4) return emptyList()
         val queryTokens = tokens(value).ifEmpty { listOf(k) }
         val matched = tokenIndex
             .mapNotNull { (token, group) ->
-                val best = queryTokens.maxOf { q -> similarity(q, token) }
+                val best = queryTokens.maxOf { q -> similarity(q, token, atLeast = 0.78) }
                 if (best >= 0.78) best to group else null
             }
             .maxByOrNull { it.first }
@@ -64,7 +90,7 @@ object TitleAliases {
         return matched.orEmpty()
     }
 
-    fun canonical(value: String): String = index[key(CatalogIdentity.seriesTitle(value))]?.first() ?: value
+    fun canonical(value: String): String = canonicalCache.memo(value) { index[key(CatalogIdentity.seriesTitle(value))]?.first() ?: value }
     fun seasonNumber(value: String): Int? = if (!value.contains("Saiki", true)) null else when {
         value.contains("Kanketsu-hen", true) -> 3
         value.contains("shidou-hen", true) || value.contains("Saiki K.: Reawakened", true) || value.contains("Reawakened", true) -> 4

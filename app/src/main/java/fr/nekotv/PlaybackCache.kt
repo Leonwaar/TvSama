@@ -6,7 +6,6 @@ import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
@@ -17,10 +16,13 @@ import kotlinx.coroutines.withContext
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal object PlaybackCache {
-    private fun cache(context: Context): SimpleCache = OfflineDownloads.getCache(context)
     fun factory(context: Context, source: VideoSource): CacheDataSource.Factory = CacheDataSource.Factory()
-        .setCache(cache(context)).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        .setCache(OfflineDownloads.getStreamCache(context)).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         .setUpstreamDataSourceFactory(MediaNetwork.factory(source))
+
+    /** Downloaded media: read-only from the download store, no network. */
+    fun offlineFactory(context: Context): CacheDataSource.Factory = CacheDataSource.Factory()
+        .setCache(OfflineDownloads.getCache(context)).setUpstreamDataSourceFactory(null).setCacheWriteDataSinkFactory(null)
 
     fun canPrefetch(context: Context): Boolean = runCatching {
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

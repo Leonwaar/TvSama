@@ -168,7 +168,8 @@ internal object Recommendations {
         val concepts = themeWords.filterValues { vocabulary -> vocabulary.any { it in tokens } }.keys
         return tokens + concepts.map { "theme:$it" } + item.genres.flatMap { words(it) }.map { "genre:$it" }
     }
-    fun rank(catalogue: List<Anime>, history: List<SavedPlayback>, favorites: List<Anime>, searches: List<String>, searchMatches: List<Anime> = emptyList(), now: Long = System.currentTimeMillis()): List<Anime> {
+    fun rank(catalogue: List<Anime>, history: List<SavedPlayback>, favorites: List<Anime>, searches: List<String>, searchMatches: List<Anime> = emptyList(),
+        now: Long = System.currentTimeMillis(), taste: Taste = Taste.EMPTY): List<Anime> {
         if (catalogue.isEmpty()) return emptyList()
         
         // Optimization: Avoid creating many intermediate lists/sets. 
@@ -246,7 +247,9 @@ internal object Recommendations {
             
             val discValue = popularity(item) * 1.3 + freshness(item) * 0.6 + quality(item) * 0.5
             
-            affinityValue * 2.4 + discValue -
+            // Cards opened, played, downloaded or listed: genre affinity from the taste profile.
+            val tasteValue = taste.strength * taste.affinity(Genres.of(item))
+            affinityValue * 2.4 + tasteValue * 1.2 + discValue -
                 (if (CatalogIdentity.title(item.title) in seen) 1.5 else 0.0) -
                 (if (item.poster.isBlank()) 0.08 else 0.0)
         }

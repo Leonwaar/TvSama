@@ -124,6 +124,59 @@ class SearchAndHomonymPatchTest {
     }
 
     @Test
+    fun searchUpdatesKeepTheSelectedHomonymInItsOriginalPosition() {
+        val series = Anime("The Walking Dead", "Série", emptyList(), "twd-2010", year = 2010, provider = "P1", tmdbId = 1402)
+        val newer = Anime("The Walking Dead: The Return", "Film", emptyList(), "twd-return", year = 2024, provider = "P2")
+        val updated = CatalogIdentity.appendStable(listOf(series), listOf(newer, series))
+        assertEquals("twd-2010", updated.first().id)
+        assertEquals(2, updated.size)
+    }
+
+    @Test
+    fun tokyoRevengersSeasonCardsMergeEvenWhenBaseCardIsAbsent() {
+        val seasons = (2..4).map { season ->
+            Anime("Tokyo Revengers $season", "Série", emptyList(), "tokyo-$season", year = 2020 + season,
+                provider = "Anime-Sama")
+        }
+        val merged = CatalogIdentity.merge(seasons).single()
+        assertEquals("Tokyo Revengers", merged.title)
+        assertEquals(3, merged.references.size)
+        assertEquals(setOf(2, 3, 4), seasons.mapNotNull { CatalogIdentity.seasonNumber(it.title, merged.title) }.toSet())
+        assertEquals(2, CatalogIdentity.merge(listOf(
+            Anime("Tokyo Revengers", "Film", emptyList(), "film-1", year = 2021, provider = "FilmSite"),
+            Anime("Tokyo Revengers 2", "Film", emptyList(), "film-2", year = 2023, provider = "FilmSite")
+        )).size)
+    }
+
+    @Test
+    fun metadataRefreshDoesNotRestartSourcesForSameEpisodeWithAnotherProviderId() {
+        val before = Episode("Film", "", emptyList(), "catalogue-film", 1, 1)
+        val loaded = before.copy(id = "provider-film")
+        assertFalse(episodePositionChanged(before, loaded))
+        assertTrue(episodePositionChanged(before, loaded.copy(seasonNumber = 2)))
+    }
+
+    @Test
+    fun searchVariantsRemainForAliasesAndWeakMatches() {
+        fun card(title: String) = Anime(title, "Série", emptyList(), title)
+        assertFalse(needsSearchVariants("Inception", listOf(card("Inception"))))
+        assertFalse(needsSearchVariants("tokyo rev", listOf(card("Tokyo Revengers 2"), card("Tokyo Revengers 3"))))
+        assertTrue(needsSearchVariants("Saiki Kusuo", listOf(card("Saiki Kusuo"))))
+        assertTrue(needsSearchVariants("Miyazaki", listOf(card("Le Voyage de Chihiro"))))
+    }
+
+    @Test
+    fun savedSearchCardsAreAvailableOnlyForTheirOwnQuery() {
+        val dune = Anime("Dune: Part Two", "Film", emptyList(), "dune", year = 2024)
+        val inception = Anime("Inception", "Film", emptyList(), "inception", year = 2010)
+        store.rememberSearchMatches("Dune part two", listOf(dune))
+        store.rememberSearchMatches("Inception", listOf(inception))
+        assertEquals(listOf("dune"), store.cachedSearchMatches("Dune part two").map { it.id })
+        assertEquals(listOf("inception"), store.cachedSearchMatches("Inception").map { it.id })
+        assertTrue(store.cachedSearchMatches("Dune").isEmpty())
+    }
+
+    @Test
     fun scrooge2026BeatsMorePopularScrooge1970WhenQueryIncludesYear() {
         val s1970 = Anime("Scrooge", "Film", emptyList(), "id-1970", year = 1970, provider = "P1", tmdbId = 1001, popularity = 5000.0)
         val s2022 = Anime("Scrooge: A Christmas Carol", "Film", emptyList(), "id-2022", year = 2022, provider = "P1", tmdbId = 1003, popularity = 8000.0)
@@ -157,6 +210,29 @@ class SearchAndHomonymPatchTest {
     }
 
     @Test
+    fun sourceCacheKeepsEpisodePositionWhenProviderIdChanges() {
+        val manager = StreamFlixProviderManager.getInstance()
+        val series = Anime("Tokyo Revengers", "Série", emptyList(), "tokyo-revengers", provider = "Anime-Sama")
+        val firstId = Episode("Épisode 4", "", emptyList(), "local-a", 4, 3, "", "VF")
+        val replacementId = firstId.copy(id = "local-b")
+        val nextEpisode = firstId.copy(number = 5)
+
+        assertEquals(manager.sourceCacheKey(series, firstId, "VF"), manager.sourceCacheKey(series, replacementId, "VF"))
+        assertNotEquals(manager.sourceCacheKey(series, firstId, "VF"), manager.sourceCacheKey(series, nextEpisode, "VF"))
+        assertNotEquals(manager.sourceCacheKey(series, firstId, "VF"), manager.sourceCacheKey(series, firstId, "VOSTFR"))
+    }
+
+    @Test
+    fun catalogueSearchStartsWithUsefulFrenchAdaptersWithoutDroppingOthers() {
+        val available = listOf("Vostfree", "FrAnime", "WarFlix", "Movix", "Anime-Sama", "Wiflix")
+        val home = available.sortedBy { catalogueProviderPriority(it, "Tous") }
+        val anime = available.sortedBy { catalogueProviderPriority(it, "Anime") }
+        assertEquals(available.toSet(), home.toSet())
+        assertEquals(listOf("WarFlix", "Movix", "Anime-Sama"), home.take(3))
+        assertEquals(listOf("Anime-Sama", "WarFlix", "Vostfree"), anime.take(3))
+    }
+
+    @Test
     fun scrooge2026RejectsOlderHomonymsEvenWithUndatedTitleOrInTitleYear() {
         val target2026 = Anime("Scrooge", "Film", emptyList(), "target-2026", year = 2026, provider = "P1", tmdbId = 1004)
         val candidateTitle1970 = Anime("Scrooge (1970)", "Film", emptyList(), "old-1970", provider = "P2")
@@ -180,5 +256,46 @@ class SearchAndHomonymPatchTest {
         val candidates = episodeCandidates(providerS2Episodes, selectedS2E1, "VOSTFR")
         assertEquals(1, candidates.size)
         assertEquals("ep1", candidates.first().id)
+    }
+
+    @Test
+    fun seasonPagesDoNotSupplyEpisodesFromAnotherSeason() {
+        assertEquals(false, referenceMatchesSeason(MediaReference("Wiflix", "breaking-bad-saison-1", "Série"), "Breaking Bad", 3))
+        assertEquals(true, referenceMatchesSeason(MediaReference("Wiflix", "breaking-bad-saison-3", "Série"), "Breaking Bad", 3))
+        assertEquals(true, referenceMatchesSeason(MediaReference("Frembed", "1396", "Série"), "Breaking Bad", 3))
+        assertEquals(false, referenceMatchesSeason(MediaReference("AnimeSite", "opaque-123", "Série", seasonHint = 4), "Saiki Kusuo", 1))
+        assertEquals(true, referenceMatchesSeason(MediaReference("AnimeSite", "opaque-123", "Série", seasonHint = 4), "Saiki Kusuo", 4))
+        val series = Anime("Breaking Bad", "Série", emptyList(), "bb", year = 2008)
+        assertEquals(null, editionYear(series, series.copy(title = "Breaking Bad - Saison 3", year = 2005)))
+        assertEquals(2005, editionYear(series, series.copy(title = "Breaking Bad Wolf - Saison 3", year = 2005)))
+    }
+
+    @Test
+    fun seasonHintSurvivesSavedSearchCards() {
+        val reference = MediaReference("AnimeSite", "opaque-123", "Série", seasonHint = 4)
+        val card = Anime("Saiki Kusuo", "Série", emptyList(), "opaque-123", provider = "AnimeSite", references = listOf(reference))
+        store.rememberSearchMatches("Saiki Kusuo", listOf(card))
+        assertEquals(reference, store.cachedSearchMatches("Saiki Kusuo").single().references.single())
+        assertEquals(listOf(reference), CatalogIdentity.coalesceReferences(listOf(reference.copy(seasonHint = null), reference)))
+    }
+
+    @Test
+    fun knownWorkSearchDoesNotAcceptSynopsisMentionsAsOtherTitles() {
+        val unrelated = Anime("Kimetsu no Yaiba", "Série", emptyList(), "kimetsu",
+            description = "Un autre anime populaire comme Saiki Kusuo")
+        assertEquals(false, isCatalogueMatch(unrelated, "Saiki Kusuo"))
+        assertEquals(true, isCatalogueMatch(unrelated.copy(title = "Saiki Kusuo no Ψ Nan"), "Saiki Kusuo"))
+        assertEquals(true, isCatalogueMatch(unrelated.copy(description = "Film réalisé par Tim Burton"), "Tim Burton"))
+    }
+
+    @Test
+    fun knownWorkSearchRejectsLongerWordsSharingItsPrefix() {
+        val card = Anime("Saikin Yatotta Maid ga Ayashii", "Série", emptyList(), "maid")
+        assertEquals(false, isCatalogueMatch(card, "Saiki"))
+        assertEquals(false, isCatalogueMatch(card.copy(title = "Saikin, Imouto no Yousu ga Chotto Okashiinda Ga."), "Saiki"))
+        assertEquals(true, isCatalogueMatch(card.copy(title = "The Disastrous Life of Saiki K."), "Saiki"))
+        assertEquals(true, isCatalogueMatch(card.copy(title = "Saiki Kusuo no Ψ Nan"), "Saiku"))
+        // Unrecognised partial queries keep prefix/typo tolerance while the user types.
+        assertEquals(true, isCatalogueMatch(card.copy(title = "Naruto Shippuden"), "Naruo"))
     }
 }

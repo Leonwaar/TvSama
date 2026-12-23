@@ -72,7 +72,7 @@ fun LiveScreen(tvOnly: Boolean = false, modifier: Modifier = Modifier, onPlay: (
                 .fillMaxWidth().fillMaxHeight(if (context.isTelevision()) .85f else 1f), color = Ink) {
             Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Choisir le lecteur", style = MaterialTheme.typography.titleLarge)
-                if (readerLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (readerLoading) BusyBar(Modifier.fillMaxWidth())
                 else if (readerOptions.isEmpty()) Text("Aucun lecteur disponible. Réessayez.")
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(readerOptions, key = { it.src }) { server ->
@@ -137,13 +137,13 @@ fun LiveScreen(tvOnly: Boolean = false, modifier: Modifier = Modifier, onPlay: (
         }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionTitle(if (tvOnly) "TV française" else "Direct", if (tvOnly) "Chaînes françaises et adresses de secours" else "Sport en français · événements et lecteurs de secours")
+        SectionTitle(if (tvOnly) "TV française" else "Sport en direct")
         if (!tvOnly) Text(StreamedLive.status, color = Muted)
         OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth(),
             placeholder = { Text(if (tvOnly) "Rechercher une chaîne…" else "Rechercher un direct…") },
             singleLine = true)
         Action(if (loading) "Actualisation…" else "Actualiser", enabled = !loading && playing == null) { revision++ }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (loading) BusyBar(Modifier.fillMaxWidth())
         if (error.isNotBlank()) Text(error, color = Muted)
         if (calendarError.isNotBlank()) Text(calendarError, color = Muted)
         val visible = filterLiveEvents(events, search)

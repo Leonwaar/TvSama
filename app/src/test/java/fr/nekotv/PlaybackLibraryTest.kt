@@ -20,11 +20,11 @@ class PlaybackLibraryTest {
         RuntimeEnvironment.getApplication().getSharedPreferences("tvsama_library", 0).edit().clear().commit()
         store = LibraryStore(RuntimeEnvironment.getApplication())
     }
-    @Test fun languagePreferenceOffersOnlyFrenchDubsAndFrenchSubtitles() {
+    @Test fun languagePreferenceOffersFrenchAndOriginalVersions() {
         RuntimeEnvironment.getApplication().getSharedPreferences("tvsama_library", 0).edit().putString("language", "VO").commit()
-        assertEquals("VF", store.language())
+        assertEquals("VOSTFR", store.language())
         store.setLanguage("VO")
-        assertEquals("VF", store.language())
+        assertEquals("VOSTFR", store.language())
         store.setLanguage("VOSTFR")
         assertEquals("VOSTFR", store.language())
     }

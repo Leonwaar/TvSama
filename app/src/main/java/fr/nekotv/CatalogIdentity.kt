@@ -5,9 +5,23 @@ import java.util.Locale
 import kotlin.math.abs
 
 object CatalogIdentity {
+    /** One provider URL is one reference; keep its season when another catalogue card knows it. */
+    internal fun coalesceReferences(references: List<MediaReference>): List<MediaReference> {
+        val merged = linkedMapOf<Triple<String, String, String>, MediaReference>()
+        references.forEach { reference ->
+            val key = Triple(reference.provider, reference.id, reference.tag)
+            val previous = merged[key]
+            if (previous == null || previous.seasonHint == null && reference.seasonHint != null)
+                merged[key] = reference
+        }
+        return merged.values.toList()
+    }
+
     /** Providers publish IMDb ids bare ("tt0111161") or inside a URL; keep only the id. */
+    private val imdbToken = Regex("tt\\d{6,}")
+    // Asked for both cards of every pair a merge compares: no regex unless the value can hold an id.
     internal fun imdbId(value: String?): String? =
-        Regex("tt\\d{6,}").find(value.orEmpty())?.value
+        if (value == null || value.length < 8 || !value.contains("tt")) null else imdbToken.find(value)?.value
 
     /** Two cards with differing external IDs (TMDB or IMDb) represent distinct works and NEVER merge. */
     fun haveConflictingExternalIds(a: Anime, b: Anime): Boolean {
@@ -66,7 +80,10 @@ object CatalogIdentity {
     }
 
     /** A year written in the title is only trusted when the provider has no release year. */
-    fun titleYear(value: String): Int? = yearToken.find(value)?.value?.toIntOrNull()?.takeIf { it in 1900..2100 }
+    private val years = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** Card keys ask for the year of the same titles on every frame: each title is searched once. */
+    fun titleYear(value: String): Int? = (years[value] ?: (yearToken.find(value)?.value?.toIntOrNull()?.takeIf { it in 1900..2100 } ?: 0)
+        .also { if (years.size >= 4096) years.clear(); years[value] = it }).takeIf { it != 0 }
     fun effectiveYear(item: Anime): Int? = item.year
         ?: (listOf(item.title) + item.aliases + listOfNotNull(item.firstAired)).firstNotNullOfOrNull { titleYear(it) }
 
@@ -106,11 +123,12 @@ object CatalogIdentity {
                     year = old.year ?: item.year,
                     tmdbId = old.tmdbId ?: item.tmdbId, imdbId = old.imdbId ?: item.imdbId,
                     popularity = maxOf(old.popularity, item.popularity), rating = if (item.voteCount > old.voteCount) item.rating else old.rating, voteCount = maxOf(old.voteCount, item.voteCount),
-                    description = old.description.ifBlank { item.description }, genres = (old.genres + item.genres).distinct(), firstAired = old.firstAired ?: item.firstAired,
+                    description = old.description.ifBlank { item.description }, genres = (old.genres + item.genres).distinct(), firstAired = preciseReleaseDate(old.firstAired, item.firstAired),
                     poster = old.poster.ifBlank { item.poster },
                     aliases = (old.aliases + item.aliases + item.title).distinct(),
                     localizedTitles = old.localizedTitles + item.localizedTitles,
-                    references = (old.references + MediaReference(old.provider, old.id, old.tag) + item.references + MediaReference(item.provider, item.id, item.tag)).distinct())
+                    references = coalesceReferences(old.references + item.references +
+                        MediaReference(old.provider, old.id, old.tag) + MediaReference(item.provider, item.id, item.tag)))
                 register(result[index], index)
             }
         }
@@ -126,7 +144,13 @@ object CatalogIdentity {
     private val languageWords = Regex("(?i)(?<![a-z])(truefrench|french|vfq|vff|vostfr|vost|vf|vo)(?![a-z])")
     private val nonLetters = Regex("[^\\p{L}\\p{N}]")
 
-    fun seriesTitle(value: String): String {
+    private val seriesTitles = java.util.concurrent.ConcurrentHashMap<String, String>()
+    fun seriesTitle(value: String): String = seriesTitles[value] ?: computeSeriesTitle(value).also {
+        if (seriesTitles.size >= 4096) seriesTitles.clear()
+        seriesTitles[value] = it
+    }
+
+    private fun computeSeriesTitle(value: String): String {
         var current = value.trim()
         repeat(3) {
             val next = current.replace(languageSuffix, "").replace(seasonSuffix, "").trim()
@@ -138,16 +162,24 @@ object CatalogIdentity {
 
     fun numberedBase(value: String): String = seriesTitle(value).replace(numberedSuffix, "").trim()
 
+    private val explicitSeason = Regex("(?i)(?:saison|season)\\s*([0-9]+)|\\bs\\s*0?([0-9]{1,2})\\b|([0-9]+)(?:st|nd|rd|th)\\s+season|(?:part|partie|cour)\\s*([0-9]+)")
     fun seasonNumber(value: String, series: String): Int? {
         val clean = value.replace(languageSuffix, "").trim()
-        val explicit = Regex("(?i)(?:saison|season)\\s*([0-9]+)|\\bs\\s*0?([0-9]{1,2})\\b|([0-9]+)(?:st|nd|rd|th)\\s+season|(?:part|partie|cour)\\s*([0-9]+)").find(clean)
+        val explicit = explicitSeason.find(clean)
         if (explicit != null) return explicit.groupValues.drop(1).firstNotNullOfOrNull { it.toIntOrNull() }
         TitleAliases.seasonNumber(value)?.let { return it }
         return numberedSuffix.find(clean)?.groupValues?.get(1)?.toIntOrNull()
             ?.takeIf { title(numberedBase(clean)) == title(seriesTitle(series)) }
     }
 
-    fun title(value: String): String {
+    /** Card keys, de-duplication and ranking ask for the same few hundred titles on every frame of a scroll. */
+    private val titles = java.util.concurrent.ConcurrentHashMap<String, String>()
+    fun title(value: String): String = titles[value] ?: computeTitle(value).also {
+        if (titles.size >= 4096) titles.clear()
+        titles[value] = it
+    }
+
+    private fun computeTitle(value: String): String {
         val normalized = Normalizer.normalize(TitleAliases.canonical(seriesTitle(value).replace(languageWords, " ").trim()).lowercase(Locale.ROOT), Normalizer.Form.NFD)
             .replace(combiningMarks, "")
             .replace(languageWords, " ")
@@ -164,7 +196,13 @@ object CatalogIdentity {
     private val bareTrailingYear = Regex("(?i)\\s+(?:19|20)\\d{2}\\s*$")
     private val knownVariantSuffix = Regex("(?i)\\s+(?:kai)\\s*$")
 
-    fun identityTitle(value: String): String {
+    private val identityTitles = java.util.concurrent.ConcurrentHashMap<String, String>()
+    fun identityTitle(value: String): String = identityTitles[value] ?: computeIdentityTitle(value).also {
+        if (identityTitles.size >= 4096) identityTitles.clear()
+        identityTitles[value] = it
+    }
+
+    private fun computeIdentityTitle(value: String): String {
         val bracketed = value.replace(yearInBrackets, " ").replace(yearAfterDash, " ").trim()
         val candidate = bracketed.replace(bareTrailingYear, " ").replace(knownVariantSuffix, " ").trim()
         val isKnownFamily = TitleAliases.variants(candidate).isNotEmpty() ||
@@ -184,7 +222,8 @@ object CatalogIdentity {
             if (isSeriesLikeTag(item.tag)) {
                 val explicit = seriesTitle(item.title)
                 val base = numberedBase(explicit)
-                val clean = if (title(base) in bases) base else explicit
+                val clean = if (title(base) in bases ||
+                    title(base) == "tokyorevengers" && numberedSuffix.containsMatchIn(explicit)) base else explicit
                 val seasonAdjusted = hasExplicitSeasonMarker(item.title) || clean != explicit
                 item.copy(
                     title = clean,
@@ -201,6 +240,9 @@ object CatalogIdentity {
         }
         cleaned.forEach { item ->
             val keys = (listOf(item.title) + item.aliases).map(::identityTitle).filter { it.isNotBlank() }.map { "${item.tag}|$it" } +
+                // Same curated work under another published name (exact alias group only).
+                (listOf(item.title) + item.aliases).mapNotNull { TitleAliases.exactVariants(it).firstOrNull() }
+                    .distinct().map { "${item.tag}|alias:${identityTitle(it)}" } +
                 idKeys(item)
             val first = keys.firstOrNull()?.let(::root) ?: return@forEach
             keys.drop(1).forEach { parents[root(it)] = root(first) }
@@ -217,6 +259,11 @@ object CatalogIdentity {
                 }
                 val shareId = cA.any { a -> cB.any { b -> shareExternalId(a, b) } }
                 if (shareId) return true
+                // A curated series alias group spans several air years (seasons, sequels).
+                fun aliasGroup(c: List<Anime>) = c.filter { isSeriesLikeTag(it.tag) }
+                    .flatMap { listOf(it.title) + it.aliases }.mapNotNull { TitleAliases.exactVariants(it).firstOrNull() }.toSet()
+                if (cA.all { isSeriesLikeTag(it.tag) } && cB.all { isSeriesLikeTag(it.tag) } &&
+                    aliasGroup(cA).intersect(aliasGroup(cB)).isNotEmpty()) return true
                 val yearsA = cA.mapNotNull(::effectiveYear)
                 val yearsB = cB.mapNotNull(::effectiveYear)
                 if (yearsA.isNotEmpty() && yearsB.isNotEmpty()) {
@@ -317,11 +364,11 @@ object CatalogIdentity {
             voteCount = group.maxOf { it.voteCount },
             description = group.firstNotNullOfOrNull { it.description.takeIf(String::isNotBlank) }.orEmpty(),
             genres = group.flatMap { it.genres }.distinct(),
-            firstAired = group.firstNotNullOfOrNull { it.firstAired },
+            firstAired = preciseReleaseDate(*group.map { it.firstAired }.toTypedArray()),
             poster = first.poster.ifBlank { group.firstNotNullOfOrNull { it.poster.takeIf(String::isNotBlank) }.orEmpty() },
             aliases = group.flatMap { listOf(it.title) + it.aliases }.distinct(),
             localizedTitles = group.fold(emptyMap<String, String>()) { acc, item -> acc + item.localizedTitles },
-            references = group.flatMap { it.references + MediaReference(it.provider, it.id, it.tag) }.distinct()
+            references = coalesceReferences(group.flatMap { it.references + MediaReference(it.provider, it.id, it.tag) })
         )
     }
 }

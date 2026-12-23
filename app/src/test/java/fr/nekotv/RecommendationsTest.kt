@@ -144,11 +144,21 @@ class RecommendationsTest {
 
     @Test fun releaseBadgesUseDeterministicFrenchLabels() {
         val today = java.time.LocalDate.of(2026, 1, 10)
-        assertEquals("Aujourd'hui", releaseDateBadge("2026-01-10", today))
+        assertEquals("sorti aujourd'hui : à l'affiche", "Actuellement", releaseDateBadge("2026-01-10", today))
         assertEquals("Demain", releaseDateBadge("2026-01-11", today))
         assertEquals("Dans 7 jours", releaseDateBadge("2026-01-17", today))
-        assertEquals("Bientôt", releaseDateBadge("2026-01-20", today))
-        assertEquals("Au cinéma", releaseDateBadge("2026-01-01", today))
+        assertEquals("Dans 10 jours", releaseDateBadge("2026-01-20", today))
+        assertEquals("Dans 3 sem.", releaseDateBadge("2026-01-31", today))
+        assertEquals("Le 14 avr.", releaseDateBadge("2026-04-14", today))
+        assertEquals("pas de « Sorti hier »", "Actuellement", releaseDateBadge("2026-01-09", today))
+        assertEquals("pas de « Sorti il y a N j »", "Actuellement", releaseDateBadge("2026-01-01", today))
+        assertNull("sans date, pas de badge", releaseDateBadge(null, today))
+        // One row: showing now (latest first), then coming soon (soonest first).
+        fun film(title: String, date: String) = Anime(title, "Film", emptyList(), title, firstAired = date)
+        val rows = listOf(CinemaRow("Cette semaine", listOf(film("Hier", "2026-01-09"))),
+            CinemaRow("À l'affiche", listOf(film("Ancien", "2025-12-01"), film("Hier", "2026-01-09"))),
+            CinemaRow("Prochainement", listOf(film("Demain", "2026-01-11"), film("Printemps", "2026-04-14"))))
+        assertEquals(listOf("Hier", "Ancien", "Demain", "Printemps"), cinemaTimeline(rows, today).map { it.title })
     }
 
     @Test fun testRankingLimitsAfterGrouping() {

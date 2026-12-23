@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="settings_list_styler_tag" type="id" />
+    <item name="settings_row_style_kind" type="id" />
+    <item name="settings_row_defaults" type="id" />
+    <!-- IDs de navigation référencés dans les menus (définis ici pour garantir leur
+         disponibilité en release, où Safe Args peut ne pas les exposer à temps) -->
+    <item name="home" type="id" />
+    <item name="movies" type="id" />
+    <item name="tv_shows" type="id" />
+    <item name="favorites" type="id" />
+    <item name="search" type="id" />
+    <item name="settings" type="id" />
+</resources>

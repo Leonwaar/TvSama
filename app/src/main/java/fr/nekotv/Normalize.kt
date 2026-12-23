@@ -7,11 +7,12 @@ object Normalize {
     private val combiningMarks = Regex("\\p{M}")
     private val wordBoundaries = Regex("[^\\p{L}\\p{N}']+")
     private val articles = setOf("le", "la", "les", "the", "a", "an", "un", "une", "des")
+    private val punctuation = Regex("[^\\p{L}\\p{N}\\s']")
 
     private fun stripAccentsAndPunct(value: String): String {
         val decomposed = Normalizer.normalize(value, Normalizer.Form.NFD)
         val withoutAccents = combiningMarks.replace(decomposed, "")
-        return Regex("[^\\p{L}\\p{N}\\s']").replace(withoutAccents, " ")
+        return punctuation.replace(withoutAccents, " ")
     }
 
     fun normalizeQuery(value: String): String {

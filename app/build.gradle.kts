@@ -4,9 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// val updateRemote = "git@github.com:Leonwaar/TvSama.git"
-// val updateRepository = Regex("github\\.com[:/]([^/]+/[^/]+?)(?:\\.git)?$").find(updateRemote)?.groupValues?.get(1).orEmpty()
-val updateRepository = ""
+// Public GitHub releases the app checks for updates (no token). Override with
+// -PupdateRepository=owner/repo, or pass an empty value to build without the updater.
+val updateRepository = providers.gradleProperty("updateRepository").orElse("Leonwaar/TvSama").get()
+    .also { require(it.isEmpty() || Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+").matches(it)) { "updateRepository invalide : $it" } }
 val tmdbReadToken = providers.gradleProperty("tmdbReadToken")
     .orElse(providers.environmentVariable("TMDB_READ_TOKEN"))
     .orElse("")
@@ -31,8 +32,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 23
         targetSdk = 36
-        versionCode = 107
-        versionName = "v1.8.88-rc13"
+        versionCode = 139
+        versionName = "v1.23.1"
         buildConfigField("long", "BUILT_AT_MILLIS", "${System.currentTimeMillis()}L")
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("String", "TMDB_READ_TOKEN", "\"$tmdbReadToken\"")
@@ -51,9 +52,28 @@ android {
         debug {
             signingConfig = signingConfigs.getByName("debugConfig")
         }
+        // Projector build: R8-optimised Compose/Media3 (far faster first frame than the
+        // unoptimised debug build), unused resources removed, same signing key so it
+        // upgrades a debug install in place.
+        release {
+            signingConfig = signingConfigs.getByName("debugConfig")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
     }
 
-    splits { abi { isEnable = false } }
+    // Release: one APK per CPU family (armeabi-v7a/arm64-v8a for projectors and TV boxes,
+    // x86_64 for Waydroid/emulators) plus app-universal-release.apk that installs on all of them.
+    // Debug keeps the single app-debug.apk that scripts and the docs expect.
+    splits {
+        abi {
+            isEnable = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            isUniversalApk = true
+        }
+    }
 
     testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures { compose = true; buildConfig = true }
@@ -63,6 +83,12 @@ dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
+    // libtorrent4j via Maven Central - lecture de torrents en temps réel (local, sans serveur distant)
+    implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
+    implementation("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
+    implementation("org.libtorrent4j:libtorrent4j-android-arm:2.1.0-39")
+    implementation("org.libtorrent4j:libtorrent4j-android-x86:2.1.0-39")
+    implementation("org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.1")
     androidTestImplementation("androidx.test:core:1.6.1")
@@ -95,12 +121,12 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
     implementation("androidx.media3:media3-session:1.8.0")
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1")
     implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
     implementation("com.google.zxing:core:3.5.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
-
+// Opt-in network audits: ./gradlew ... -PnetworkAudit=true (see AGENTS.md).
 tasks.withType<Test>().configureEach {
-    systemProperty("tvsama.networkAudit", providers.gradleProperty("networkAudit").orElse("false").get())
-    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    systemProperty("tvsama.networkAudit", (project.findProperty("networkAudit") ?: "false").toString())
 }

@@ -25,7 +25,7 @@ class PlaybackTestActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(), onBack = {},
                     onControlsVisibleChange = { controlsVisible = it },
                     onAutoNext = nextSource.value?.let { next -> ({ advances++; nextSource.value = null; source.value = next }) },
-                    onProgress = { position, _ -> progress = position },
+                    onProgress = { position, _, _ -> progress = position },
                     onError = { error = it }, onEnded = { ended = true })
             }
         }

@@ -54,6 +54,21 @@ class PopularTitlesNetworkTest {
         }
     }
 
+    @Test(timeout = 360_000) fun cineAndStreamFilmsAreOfferedInFrenchOnly() = runBlocking {
+        val manager = prepare()
+        for (title in listOf("Your Name", "Interstellar")) {
+            val card = stage("recherche $title") { manager.searchAllProviders(title, "Films") }
+                .first { CatalogIdentity.title(it.title) == CatalogIdentity.title(title) }
+            val details = stage("fiche $title") { manager.loadDetails(card) }
+            val vf = stage("VF $title") { manager.resolveSources(details, details.firstEpisode(), "VF") }
+            val vostfr = stage("VOSTFR $title") { manager.resolveSources(details, details.firstEpisode(), "VOSTFR") }
+            println("AUDIT $title ${details.year} : VF ${vf.map { it.provider + "/" + it.name + "/" + it.quality }}")
+            println("AUDIT $title VOSTFR ${vostfr.map { it.provider }}")
+            assertTrue("$title : CineAndStream absent en VF", vf.any { it.provider == "CineAndStream" && it.reachable })
+            assertTrue("$title : VF proposée en VOSTFR", vostfr.none { it.provider == "CineAndStream" })
+        }
+    }
+
     @Test(timeout = 120_000) fun accessibleBytesDoNotClaimAFullPlayback() = runBlocking {
         val manager = prepare()
         val verified = stage("vérification ciblée FrenchStreaming") { manager.verifySourceMedia("FrenchStreaming") }
