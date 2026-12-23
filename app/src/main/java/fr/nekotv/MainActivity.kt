@@ -383,13 +383,6 @@ private fun TvSamaApp() {
     var offlineSegments by remember { mutableStateOf<EpisodeSegments?>(null) }
     var offlineItems by remember { mutableStateOf(emptyList<fr.nekotv.downloads.DownloadItem>()) }
     var offlineIndex by remember { mutableIntStateOf(0) }
-    // Phones play in landscape full screen, like any video app: the source strip and the
-    // portrait layout left the controls cramped or hidden.
-    LaunchedEffect(page) {
-        if (page == Page.PLAYER && !isFullscreen && !context.isPairingScreen()) {
-            isFullscreen = true; setPlayerFullscreen(context as? Activity, true)
-        }
-    }
     var playerControlsVisible by remember { mutableStateOf(true) }
     LaunchedEffect(page == Page.PLAYER, selected?.id) {
         val watched = selected
@@ -606,21 +599,32 @@ private fun TvSamaApp() {
         if (page != Page.PLAYER) ImdbRatings.refreshIfStale(context)
     }
     LaunchedEffect(Unit) {
-        // Keep the catalogue responsive: the full provider sweep clears its caches.
-        delay(1_500)
-        if (catalogLoading) snapshotFlow { catalogLoading }.first { !it }
-        try { manager.refreshDirectory(force = false); providerRevision++ }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { }
-        while (true) {
-            delay(30 * 60 * 1000L)
+        // The sites' addresses are checked quietly: at most every three hours (the date is kept
+        // across launches), only once nothing heavy has run for half a minute (no playback, no
+        // server search, no catalogue or page loading), and dropped the moment something starts.
+        val settings = context.getSharedPreferences("tvsama_settings", 0)
+        fun idle(): Boolean {
             val visible = (hostActivity as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.currentState
                 ?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) == true
-            if (visible && page != Page.PLAYER && !launching && !streamLoading && !refreshingSources && verifyingSource == null && sourceAccess == null) {
-                try { manager.refreshDirectory(force = false); providerRevision++ }
+            return visible && AddressRefresh.quiet(page == Page.PLAYER, launching, streamLoading, refreshingSources,
+                verifyingSource != null, sourceAccess != null, catalogLoading, detailLoading, loadingMore)
+        }
+        var quietFor = 0
+        while (true) {
+            delay(15_000)
+            if (!AddressRefresh.due(settings.getLong(AddressRefresh.CHECKED_AT, 0))) { quietFor = 0; continue }
+            quietFor = if (idle()) quietFor + 1 else 0
+            if (quietFor < 2) continue
+            val sweep = launch {
+                try { manager.refreshDirectory(force = false) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
             }
+            val watch = launch { while (sweep.isActive) { delay(2_000); if (!idle()) sweep.cancel() } }
+            sweep.join(); watch.cancel()
+            quietFor = 0
+            if (!sweep.isCancelled) { settings.edit().putLong(AddressRefresh.CHECKED_AT, System.currentTimeMillis()).apply(); providerRevision++ }
+            else delay(5 * 60_000L) // Interrupted: a later quiet moment, not the next half-minute.
         }
     }
 
@@ -942,6 +946,9 @@ private fun TvSamaApp() {
                     }
                 }
                 "toggle", "seek", "seek_by", "sleep" -> if (page == Page.PLAYER) { RemoteLink.playerCommands.trySend(command); Unit } else Unit
+                // The label guards against a list that changed since the phone read it.
+                "source" -> if (page == Page.PLAYER) sources.take(RemoteLink.MAX_REMOTE_SOURCES).getOrNull(command.position.toInt())
+                    ?.takeIf { remoteSourceLabel(it) == command.query && it.url != source?.url }?.let { startPlayback(it) }
                 "previous", "next" -> {
                     val entries = selected?.episodes.orEmpty().distinctBy { it.seasonNumber to it.number }
                     val index = entries.indexOfFirst { it.id == episode?.id }
@@ -956,6 +963,9 @@ private fun TvSamaApp() {
                     sources = emptyList(); detailError = ""; page = Page.DETAIL
                     resolve(true, target = command.episode ?: media.firstEpisode())
                 }
+                // The phone resolved the next episode before this one ends: the TV's own autoplay
+                // then finds its sources ready instead of searching every site itself.
+                "preload" -> command.anime?.let { manager.rememberSources(it, command.episode, command.language, command.sources) }
                 "play" -> {
                     detailJob?.cancel(); resolveJob?.cancel()
                     receivedPlayback = true
@@ -972,24 +982,38 @@ private fun TvSamaApp() {
     LaunchedEffect(page) {
         if (page == Page.SOURCES && providerNames.isEmpty()) providerNames = manager.getProviderNames()
     }
+    val syncNudge = remember { kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED) }
     DisposableEffect(library) {
         val prefs = context.getSharedPreferences("tvsama_library", 0)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "history" || key == "hidden_resume" || key == "hidden_resume_times") { history = playableHistory(library.continuing()); recommendationHistory = library.history() }
             if (key == "favorites") favorites = playableCards(library.favorites())
+            // A change made on this phone reaches the paired TV within a second or two.
+            if (key in setOf("history", "hidden_resume_times", "favorites_at")) syncNudge.trySend(Unit)
             if (key == "search_matches") searchMatches = playableCards(library.searchMatches())
             if (key == "searches") recentSearches = library.searches()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    // Playback state only matters on the remote page; elsewhere a slow history merge is enough.
+    // The phone does the work, the TV answers: on the remote page a tiny state poll every 1.5 s,
+    // the library only when its fingerprint changed (or this phone changed it); elsewhere once a
+    // minute. The TV never reads nor writes its library while nothing changes.
     LaunchedEffect(pairedHost, page == Page.REMOTE) {
-        if (pairedHost != null) while (true) {
-            try { RemoteLink.sync(context); history = playableHistory(library.continuing()) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { }
-            delay(if (page == Page.REMOTE) 2_000 else 60_000)
+        val remotePage = page == Page.REMOTE
+        if (pairedHost != null && !context.isPairingScreen()) {
+            var lastSync = 0L
+            while (true) {
+                try {
+                    val known = context.getSharedPreferences("tvsama_settings", 0).getLong("remote_known", 0)
+                    val state = if (remotePage) RemoteLink.poll(context) else null
+                    if (state == null || state.library != known || System.currentTimeMillis() - lastSync > 60_000) {
+                        RemoteLink.sync(context); lastSync = System.currentTimeMillis()
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { }
+                withTimeoutOrNull(if (remotePage) 1_500 else 60_000) { syncNudge.receive() }
+            }
         }
     }
     LaunchedEffect(page, query, catalogLoading, catalog) {
@@ -1005,8 +1029,13 @@ private fun TvSamaApp() {
     LaunchedEffect(castTarget) {
         if (castTarget != "tv" || page != Page.PLAYER || source == null) return@LaunchedEffect
         val media = selected ?: return@LaunchedEffect
-        val castable = (listOf(source!!) + sources.filter { it.url != source!!.url })
-            .filter { Uri.parse(it.url).scheme in listOf("http", "https") }
+        val chosen = source!!
+        fun web(item: VideoSource) = Uri.parse(item.url).scheme in listOf("http", "https")
+        // A torrent found first: give the other sites a few seconds, a web stream costs the TV nothing.
+        if (streamLoading && sources.none(::web)) withTimeoutOrNull(12_000) {
+            snapshotFlow { streamLoading to sources }.first { (loading, found) -> !loading || found.any(::web) }
+        }
+        val castable = remoteSources(chosen.takeIf(::web) ?: sources.firstOrNull(::web) ?: chosen, sources + chosen)
         try {
             RemoteLink.send(context, if (castable.isNotEmpty())
                 RemoteCommand(action = "play", anime = media, episode = episode, sources = castable, language = language)
@@ -1020,7 +1049,106 @@ private fun TvSamaApp() {
             remoteError = "Lecture non envoyée : vérifiez que TvSama est ouvert sur la télévision (même Wi-Fi)."
         }
     }
-    if (page == Page.PLAYER && source != null && pairedHost != null && !receivedPlayback && castTarget == null)
+    // Phone → TV: this phone finds the sources (it is usually the more powerful device), the TV
+    // only plays them. Used by Suivant / Précédent and Reprendre on the remote page.
+    var autoTv by remember { mutableStateOf(false) }
+    // Phones play in landscape full screen, like any video app: the source strip and the
+    // portrait layout left the controls cramped or hidden. A phone that sends the title to the
+    // TV stays upright: the "Où regarder ?" choice and the remote are held in the hand.
+    LaunchedEffect(page, castTarget, pairedHost) {
+        if (context.isPairingScreen()) return@LaunchedEffect
+        if (page == Page.PLAYER && !isFullscreen && (pairedHost == null || castTarget == "here")) {
+            isFullscreen = true; setPlayerFullscreen(hostActivity, true)
+        } else if (page == Page.REMOTE && isFullscreen) {
+            isFullscreen = false; setPlayerFullscreen(hostActivity, false)
+        }
+    }
+    // The TV's remote lists the servers of what plays; the phone may switch to one of them.
+    LaunchedEffect(sources) { RemoteLink.playerSources = sources }
+    var remoteBusy by remember { mutableStateOf("") }
+    var prefetched by remember { mutableStateOf<Pair<String, List<VideoSource>>?>(null) }
+    var prefetching by remember { mutableStateOf("") }
+    var preloadSentAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(autoTv, page, source) {
+        if (autoTv && page == Page.PLAYER && source != null && castTarget == null) { castTarget = "tv"; autoTv = false; remoteBusy = "" }
+    }
+    LaunchedEffect(autoTv, streamLoading, detailError) {
+        if (autoTv && !streamLoading && detailError.isNotBlank()) { remoteBusy = detailError; autoTv = false }
+    }
+    fun sendToTv(media: Anime, target: Episode?, chosen: String) {
+        val key = remoteMediaKey(media, target) + "|" + chosen
+        val ready = prefetched?.takeIf { it.first == key }?.second
+        if (ready != null) {
+            prefetched = null
+            scope.launch {
+                try { RemoteLink.send(context, RemoteCommand(action = "play", anime = media, episode = target, sources = ready, language = chosen)); remoteBusy = "" }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { remoteBusy = "Télévision injoignable. Vérifiez qu’elle est allumée sur le même Wi-Fi." }
+            }
+            return
+        }
+        if (target == null && media.tag != "Film") { openDetails(media); return }
+        selected = media; episode = target; language = chosen; switchedFrom = null
+        autoTv = true; remoteBusy = "Recherche des serveurs sur ce téléphone…"
+        resolve(true, target = target, chosenLanguage = chosen)
+    }
+    fun remoteEpisode(next: Boolean) {
+        val playing = RemoteLink.snapshot.value.playback
+        val media = playing.anime
+        if (media == null) {
+            // An older TV that does not describe its title: it moves on by itself.
+            scope.launch { runCatching { RemoteLink.send(context, RemoteCommand(action = if (next) "next" else "previous")) } }
+            return
+        }
+        val entries = media.episodes.distinctBy { it.seasonNumber to it.number }
+        val index = entries.indexOfFirst { it.id == playing.episode?.id }
+        val target = entries.getOrNull(index + if (next) 1 else -1) ?: return
+        sendToTv(media, target, playing.language.ifBlank { language })
+    }
+    fun resumeOnTv(entry: SavedPlayback) {
+        val media = entry.anime
+        val target = media.episodes.firstOrNull { it.id == entry.episodeId }
+            ?: media.episodes.firstOrNull { it.seasonNumber == entry.season && it.number == entry.number }
+            ?: media.firstEpisode()
+        sendToTv(media, target, language)
+    }
+    // Near the end of an episode on the TV, this phone resolves the next one and hands its
+    // sources over: the TV's autoplay starts it from them instead of searching every site.
+    val remoteSnapshot by RemoteLink.snapshot.collectAsState()
+    LaunchedEffect(remoteSnapshot.playback.mediaKey, remoteSnapshot.playback.position / 15_000) {
+        val playing = remoteSnapshot.playback
+        val media = playing.anime ?: return@LaunchedEffect
+        val remaining = playing.duration - playing.position
+        if (context.isPairingScreen() || pairedHost == null || !playing.hasNext || playing.duration <= 0 || remaining !in 1..150_000) return@LaunchedEffect
+        val entries = media.episodes.distinctBy { it.seasonNumber to it.number }
+        val next = entries.getOrNull(entries.indexOfFirst { it.id == playing.episode?.id } + 1) ?: return@LaunchedEffect
+        val chosen = playing.language.ifBlank { language }
+        val key = remoteMediaKey(media, next) + "|" + chosen
+        val ready = prefetched?.takeIf { it.first == key }
+        if (ready != null) {
+            // The TV keeps them two minutes: refreshed while the episode still runs.
+            if (System.currentTimeMillis() - preloadSentAt > 90_000) scope.launch {
+                runCatching { RemoteLink.send(context, RemoteCommand(action = "preload", anime = media, episode = next, sources = ready.second, language = chosen)) }
+                preloadSentAt = System.currentTimeMillis()
+            }
+            return@LaunchedEffect
+        }
+        if (prefetching == key) return@LaunchedEffect
+        prefetching = key
+        scope.launch {
+            try {
+                val found = remoteSources(null, manager.resolveSources(media, next, chosen)).take(8)
+                if (found.isNotEmpty()) {
+                    prefetched = key to found
+                    RemoteLink.send(context, RemoteCommand(action = "preload", anime = media, episode = next, sources = found, language = chosen))
+                    preloadSentAt = System.currentTimeMillis()
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { }
+            finally { if (prefetching == key) prefetching = "" }
+        }
+    }
+    if (page == Page.PLAYER && source != null && pairedHost != null && !receivedPlayback && castTarget == null && !autoTv)
         AlertDialog(onDismissRequest = { castTarget = "here" }, title = { Text("Où regarder ?") },
             confirmButton = { Action("Sur la télévision", primary = true) { castTarget = "tv" } },
             dismissButton = { Action("Sur ce téléphone") { castTarget = "here" } })
@@ -1400,7 +1528,8 @@ private fun TvSamaApp() {
                     if (!wide && menuExpanded) NavPillRow(page, pairedHost != null, menuFocus) { navigate(it); menuExpanded = false }
 
                     when (page) {
-                        Page.REMOTE -> RemoteControls { navigate(Page.HOME) }
+                        Page.REMOTE -> RemoteControls(onBack = { navigate(Page.HOME) }, resume = history, busy = remoteBusy,
+                            onEpisode = ::remoteEpisode, onResume = ::resumeOnTv, onSearch = { remoteBusy = ""; navigate(Page.SEARCH) })
                         Page.HOME, Page.SEARCH -> {
                             val keyboard = LocalSoftwareKeyboardController.current
                             val focusManager = LocalFocusManager.current
@@ -1746,14 +1875,18 @@ private fun TvSamaApp() {
                                                 val period = ReleaseInfoFormatter.detailPeriod(anime)
                                                 // Genres known on the device (TMDb facts of the card) show before the sites answer.
                                                 val genres = remember(anime) { ReleaseInfoFormatter.detailGenres(TitleFacts.apply(context, anime)) }
-                                                val imdb by produceState<ImdbRatings.Rating?>(null, anime.imdbId, anime.tmdbId, anime.id) {
+                                                // The rating found from the card stays when the sites' details replace it:
+                                                // they may bring another year or no ids at all.
+                                                var imdb by remember(anime.tag, anime.id) { mutableStateOf<ImdbRatings.Rating?>(null) }
+                                                LaunchedEffect(anime.imdbId, anime.tmdbId, anime.id, CatalogIdentity.effectiveYear(anime)) {
                                                     val imdbId = ImdbRatings.imdbIdFor(context, anime)
-                                                    value = withContext(kotlinx.coroutines.Dispatchers.IO) { ImdbRatings.lookup(context, imdbId) }
+                                                    var found = withContext(kotlinx.coroutines.Dispatchers.IO) { ImdbRatings.lookup(context, imdbId) }
                                                     // First use: the index is built in the background, then the rating appears.
-                                                    if (value == null && ImdbRatings.number(imdbId) != null && !ImdbRatings.available(context)) {
+                                                    if (found == null && ImdbRatings.number(imdbId) != null && !ImdbRatings.available(context)) {
                                                         ImdbRatings.refreshIfStale(context)
-                                                        value = withContext(kotlinx.coroutines.Dispatchers.IO) { ImdbRatings.lookup(context, imdbId) }
+                                                        found = withContext(kotlinx.coroutines.Dispatchers.IO) { ImdbRatings.lookup(context, imdbId) }
                                                     }
+                                                    if (found != null) imdb = found
                                                 }
                                                 if (period != null || genres.isNotEmpty() || imdb != null)
                                                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2177,13 +2310,19 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
         val index = if (selected?.seasonNumber == season) seasonEntries.indexOfFirst { it.number == selected?.number } else 0
         listState.scrollToItem(index.coerceAtLeast(0))
     }
+    val context = LocalContext.current
+    // When each season came out, from TMDb (one request per series, kept a week).
+    val seasonDates by produceState(emptyMap<Int, String>(), anime.tmdbId, anime.id) {
+        if (anime.tag == "Série") TitleFacts.tmdbId(context, anime)?.let { value = SeasonDates.of(context, it) }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Épisodes", style = MaterialTheme.typography.titleLarge)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(seasons, key = { it }) { number -> Action(if (number == 0) "Épisodes spéciaux" else "Saison $number", selected = season == number) { season = number } } }
+            LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(seasons, key = { it }) { number -> Action(SeasonDates.chip(number, seasonDates[number]), selected = season == number) { season = number } } }
             val current = season
             if (onDownloadSeason != null && current != null) Action(if (current == 0) "↓ Tous les spéciaux" else "↓ Toute la saison $current") { onDownloadSeason(current) }
         }
+        SeasonDates.upcoming(season?.let { seasonDates[it] })?.let { Text(it, color = Muted, fontSize = 13.sp) }
         LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), reverseLayout = reverseLayout) {
             items(seasonEntries, key = { "${it.seasonNumber}|${it.number}" }) { entry ->
                 var focused by remember(entry.id) { mutableStateOf(false) }

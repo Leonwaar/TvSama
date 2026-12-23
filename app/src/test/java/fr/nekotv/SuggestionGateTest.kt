@@ -49,6 +49,16 @@ class SuggestionGateTest {
         assertTrue("le coréen et le japonais ne sont pas concernés", SuggestionGate.allows(card("Parasite", "Film", language = "ko")))
     }
 
+    @Test fun aCardLookedUpWithoutItsYearIsKnownOnceTheSiteGivesOne() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val bare = Anime("Just Play Dead", "Film", emptyList(), id = "jpd", provider = "Wiflix")
+        val prefs = context.getSharedPreferences("tmdb_title_facts", 0)
+        prefs.edit().putString(TitleFacts.key(bare), TitleFacts.encode(TitleFacts.Facts("en", listOf(28), 300, 6.1, year = 2026, id = 77))).commit()
+        assertEquals("the detail page keeps its TMDb id, hence its rating", 77, TitleFacts.tmdbId(context, bare.copy(year = 2026)))
+        assertNull("another film of the same name is not mistaken for it", TitleFacts.tmdbId(context, bare.copy(year = 2019)))
+        prefs.edit().clear().commit()
+    }
+
     @Test fun tmdbFactsFillTheSitesBlanks() {
         val results = org.json.JSONArray("""[
             {"id":1,"title":"Recep Ivedik 7","original_title":"Recep İvedik 7","release_date":"2022-02-04","original_language":"tr","genre_ids":[35],"vote_count":120,"vote_average":4.9,"popularity":10},

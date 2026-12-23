@@ -703,7 +703,9 @@ fun TvSamaPlayer(
             // Without a known outro, the next episode still starts when the file ends.
             if (hasNext && playingNow && playbackDuration > 0 && position >= playbackDuration) startNext()
             RemoteLink.playback = RemotePlayback(title, position.coerceAtLeast(0), playbackDuration.coerceAtLeast(0),
-                if (casting) remote?.isPlaying == true else playing, previousCallback != null, nextCallback != null, anime, episode)
+                if (casting) remote?.isPlaying == true else playing, previousCallback != null, nextCallback != null, anime, episode, source.language,
+                sleepLeft = if (sleepDeadline > 0L) (sleepDeadline - System.currentTimeMillis()).coerceAtLeast(0) else 0)
+            RemoteLink.playingUrl = source.url
             delay(250)
         }
     }
@@ -880,7 +882,7 @@ fun TvSamaPlayer(
             player.removeListener(listener)
             playerView?.takeIf { it.player === player }?.player = null
             (context as? MainActivity)?.pictureInPictureEligible = false
-            RemoteLink.playback = RemotePlayback()
+            RemoteLink.playback = RemotePlayback(); RemoteLink.playingUrl = ""
             mediaSession.release()
             player.release()
         }

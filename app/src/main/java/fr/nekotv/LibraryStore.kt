@@ -30,8 +30,42 @@ class LibraryStore(context: Context) {
         synchronized(favoritesLock) {
             val remaining = favorites().filterNot { sameFavorite(it, anime) }
             saveArray("favorites", (if (saved) listOf(anime) + remaining else remaining).map(::encodeAnime))
+            prefs.edit().putLong("favorites_at", System.currentTimeMillis()).apply()
         }
     }
+
+    /** When Ma liste last changed here (0: never since the list is shared). */
+    fun favoritesAt(): Long = prefs.getLong("favorites_at", 0)
+
+    /**
+     * Ma liste from the paired device. The more recent list wins; while either list is still
+     * undated (first pairing), both are joined so nothing is lost. Nothing is written otherwise.
+     */
+    fun mergeFavorites(incoming: List<Anime>, incomingAt: Long) = synchronized(favoritesLock) {
+        val localAt = favoritesAt()
+        val local = favorites()
+        val merged = when {
+            localAt == 0L || incomingAt == 0L -> local + incoming.filterNot { item -> local.any { sameFavorite(it, item) } }
+            incomingAt > localAt -> incoming.distinctBy { "${it.tag}|${it.provider}|${it.id}|${it.title}" }
+            else -> return@synchronized
+        }
+        val stamp = maxOf(localAt, incomingAt).takeIf { it > 0 } ?: System.currentTimeMillis()
+        if (merged != local) saveArray("favorites", merged.map(::encodeAnime))
+        if (stamp != localAt) prefs.edit().putLong("favorites_at", stamp).apply()
+    }
+
+    /**
+     * A fingerprint of what the paired devices share (history, hidden resumes, Ma liste). The
+     * stored strings are the same objects until they change, so this costs almost nothing:
+     * the TV answers "unchanged" instead of re-sending, and re-reading, its whole library.
+     */
+    fun libraryHash(): Long = listOf("history", "hidden_resume_times", "favorites")
+        .fold(17L) { hash, key -> hash * 31 + prefs.getString(key, "").orEmpty().hashCode() }
+        .let { if (it == 0L) 1L else it }
+
+    /** Only what this device recorded itself changes it: history and hidden resumes. */
+    fun localChangeHash(): Long = listOf("history", "hidden_resume_times")
+        .fold(17L) { hash, key -> hash * 31 + prefs.getString(key, "").orEmpty().hashCode() }
     fun toggle(anime: Anime) {
         synchronized(favoritesLock) { setFavorite(anime, !favorite(anime)) }
     }
@@ -145,9 +179,12 @@ class LibraryStore(context: Context) {
         return data.keys().asSequence().associateWith { data.optLong(it) }
     }
     fun mergeHiddenResume(incoming: Map<String, Long>) = synchronized(favoritesLock) {
-        val merged = hiddenResumeTimes().toMutableMap()
+        if (incoming.isEmpty()) return@synchronized
+        val current = hiddenResumeTimes()
+        val merged = current.toMutableMap()
         incoming.forEach { (key, time) -> merged[key] = maxOf(merged[key] ?: 0, time) }
-        prefs.edit().putString("hidden_resume_times", JSONObject(merged.toMap()).toString()).apply()
+        // Nothing new: no write, so no listener runs and the TV stays idle.
+        if (merged != current) prefs.edit().putString("hidden_resume_times", JSONObject(merged.toMap()).toString()).apply()
     }
     fun hideResume(anime: Anime) { mergeHiddenResume(mapOf(key(anime) to System.currentTimeMillis())) }
     fun searches(): List<String> {
@@ -234,11 +271,20 @@ class LibraryStore(context: Context) {
         saveArray("history", entries.map(::encodePlayback))
     }
     fun mergeHistory(incoming: List<SavedPlayback>) {
+        if (incoming.isEmpty()) return
         synchronized(favoritesLock) {
             val clearedAt = prefs.getLong("history_cleared_at", 0)
-            val merged = (incoming + history()).filter { it.position >= 0 && it.duration > 0 && (clearedAt == 0L || it.updatedAt > clearedAt) }
-                .sortedByDescending { it.updatedAt }.distinctBy { key(it.anime) + "|${it.season}|${it.number}|${it.episodeId}" }.take(1000)
-            merged.forEach { entry ->
+            fun id(entry: SavedPlayback) = key(entry.anime) + "|${entry.season}|${entry.number}|${entry.episodeId}"
+            val local = history()
+            val known = local.associate { id(it) to it.updatedAt }
+            // Only what this device does not hold yet, or holds older, is written: a paired TV
+            // receiving the same history again does no disk work at all.
+            val fresh = incoming.filter { it.position >= 0 && it.duration > 0 && (clearedAt == 0L || it.updatedAt > clearedAt) &&
+                it.updatedAt > (known[id(it)] ?: Long.MIN_VALUE) }
+            if (fresh.isEmpty()) return
+            val merged = (fresh + local).filter { it.position >= 0 && it.duration > 0 && (clearedAt == 0L || it.updatedAt > clearedAt) }
+                .sortedByDescending { it.updatedAt }.distinctBy(::id).take(1000)
+            fresh.forEach { entry ->
                 if (entry.anime.episodes.isNotEmpty()) prefs.edit().putString("episodes|${key(entry.anime)}", encodeAnime(entry.anime).getJSONArray("episodes").toString()).apply()
                 recordCompletion(entry)
             }

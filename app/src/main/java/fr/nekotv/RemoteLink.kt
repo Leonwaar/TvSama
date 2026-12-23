@@ -22,13 +22,49 @@ import java.util.UUID
 internal data class RemoteCommand(val token: String = "", val action: String = "", val query: String = "",
     val category: String = "Tous", val anime: Anime? = null, val episode: Episode? = null,
     val sources: List<VideoSource> = emptyList(), val language: String = "VF", val position: Long = 0,
-    val history: List<SavedPlayback> = emptyList(), val hidden: Map<String, Long> = emptyMap())
-internal fun RemoteCommand.sleepMinutes() = position.toInt().takeIf { it in SleepTimer.options } ?: 30
+    val history: List<SavedPlayback> = emptyList(), val hidden: Map<String, Long> = emptyMap(),
+    // Sync by difference: the TV library fingerprint the phone already holds; Ma liste, only when it changed.
+    val known: Long = 0, val favorites: List<Anime>? = null, val favoritesAt: Long = 0,
+    /** The TV's server list the phone already holds (its [RemotePlayback.sourcesKey]). */
+    val knownSources: String = "")
+/** [SLEEP_OFF] turns the TV's sleep timer off; older phones send no position and get 30 min. */
+internal fun RemoteCommand.sleepMinutes() = if (position == SLEEP_OFF) 0 else position.toInt().takeIf { it in SleepTimer.options } ?: 30
+internal const val SLEEP_OFF = -1L
 
 internal data class RemotePlayback(val title: String = "", val position: Long = 0, val duration: Long = 0,
     val playing: Boolean = false, val hasPrevious: Boolean = false, val hasNext: Boolean = false,
-    val anime: Anime? = null, val episode: Episode? = null)
-internal data class RemoteSnapshot(val playback: RemotePlayback = RemotePlayback(), val history: List<SavedPlayback> = emptyList(), val hidden: Map<String, Long> = emptyMap())
+    val anime: Anime? = null, val episode: Episode? = null, val language: String = "", val mediaKey: String = "",
+    /** Time left before the TV's sleep timer stops playback; 0 when it is off. */
+    val sleepLeft: Long = 0,
+    /** The TV's servers for what plays, as labels; null when the phone already holds this list. */
+    val sources: List<String>? = null, val sourcesKey: String = "", val sourceIndex: Int = -1)
+
+/** "Purstream · 1080p · VF", "Torrentio · 1080p · VF · 45 pairs": a server as the phone lists it. */
+internal fun remoteSourceLabel(source: VideoSource): String =
+    (listOf(source.provider.ifBlank { source.name }, source.quality, source.language).filter { it.isNotBlank() } +
+        listOfNotNull(source.seeders.takeIf { source.mimeType == "application/x-bittorrent" && it >= 0 }?.let { "$it pairs" }))
+        .joinToString(" · ").take(80)
+/** [library] fingerprints the TV library; [unchanged] means the phone already holds it, so nothing else is sent. */
+internal data class RemoteSnapshot(val playback: RemotePlayback = RemotePlayback(), val history: List<SavedPlayback> = emptyList(),
+    val hidden: Map<String, Long> = emptyMap(), val library: Long = 0, val unchanged: Boolean = false,
+    val favorites: List<Anime>? = null, val favoritesAt: Long = 0)
+
+/**
+ * What may travel to the TV: a web stream, or a torrent's magnet link (the TV then streams it
+ * itself, without searching the sites again). Local files never leave the phone.
+ */
+internal fun remoteTransportable(source: VideoSource): Boolean = Uri.parse(source.url).scheme in listOf("http", "https") ||
+    source.mimeType == "application/x-bittorrent" && source.url.startsWith("magnet:?", ignoreCase = true)
+
+/** Web streams first, which cost the TV nothing to start; torrents only after them. */
+internal fun remoteSources(chosen: VideoSource?, all: List<VideoSource>): List<VideoSource> {
+    val ordered = (listOfNotNull(chosen) + all.filter { it.url != chosen?.url }).filter(::remoteTransportable)
+    return ordered.filter { it.mimeType != "application/x-bittorrent" } + ordered.filter { it.mimeType == "application/x-bittorrent" }
+}
+
+/** What identifies the title and episode playing, so the phone receives their details only once. */
+internal fun remoteMediaKey(anime: Anime?, episode: Episode?): String =
+    if (anime == null) "" else "${anime.provider}|${anime.tag}|${anime.id}|${episode?.id.orEmpty()}"
 
 /** Authenticated LAN commands. No discovery, cloud account or Cast receiver is required. */
 internal object RemoteLink {
@@ -46,6 +82,7 @@ internal object RemoteLink {
         requireNotNull(command.sources).forEach(::validateSource)
         requireNotNull(command.history).forEach(::validateHistory)
         requireNotNull(command.hidden).forEach { (key, value) -> requireNotNull(key); requireNotNull(value) }
+        command.favorites?.forEach(::validateAnime)
         command.anime?.let(::validateAnime); command.episode?.let(::validateEpisode)
         require(command.action !in listOf("play", "preload") || command.anime != null && command.sources.isNotEmpty())
         require(command.action != "open" || command.anime != null)
@@ -54,8 +91,10 @@ internal object RemoteLink {
         requireNotNull(state)
         val playback = requireNotNull(state.playback)
         requireNotNull(playback.title); playback.anime?.let(::validateAnime); playback.episode?.let(::validateEpisode)
+        playback.sources?.forEach { requireNotNull(it) }; requireNotNull(playback.sourcesKey)
         requireNotNull(state.history).forEach(::validateHistory)
         requireNotNull(state.hidden).forEach { (key, value) -> requireNotNull(key); requireNotNull(value) }
+        state.favorites?.forEach(::validateAnime)
     }
     private fun validateHistory(entry: SavedPlayback) {
         requireNotNull(entry); validateAnime(requireNotNull(entry.anime))
@@ -78,7 +117,8 @@ internal object RemoteLink {
     private fun validateSource(source: VideoSource) {
         requireNotNull(source); requireNotNull(source.name); requireNotNull(source.provider)
         requireNotNull(source.language); requireNotNull(source.quality); requireNotNull(source.serverId)
-        require(Uri.parse(requireNotNull(source.url)).scheme in listOf("http", "https"))
+        requireNotNull(source.url)
+        require(remoteTransportable(source))
         requireNotNull(source.headers).forEach { (key, value) -> requireNotNull(key); requireNotNull(value) }
         requireNotNull(source.subtitles).forEach { subtitle ->
             requireNotNull(subtitle); requireNotNull(subtitle.url); requireNotNull(subtitle.language)
@@ -88,9 +128,31 @@ internal object RemoteLink {
     private fun compact(anime: Anime) = anime.copy(description = SynopsisResolver.resolveOverview(anime).text.take(2000), episodes = anime.episodes.map {
         it.copy(description = "", sources = emptyList())
     })
+    /** History and Ma liste travel without episodes and with a short synopsis: the other side reloads details. */
+    private fun card(anime: Anime) = anime.copy(episodes = emptyList(), description = anime.description.take(600))
+    private fun entry(saved: SavedPlayback) = saved.copy(anime = card(saved.anime))
+    /** The TV's playback for the phone; the title's details only when the phone does not hold them yet. */
+    private fun playbackFor(known: String, knownSources: String): RemotePlayback = playback.let { now ->
+        val key = remoteMediaKey(now.anime, now.episode)
+        val servers = if (now.title.isBlank()) emptyList() else playerSources.take(MAX_REMOTE_SOURCES)
+        val labels = servers.map(::remoteSourceLabel)
+        val sourcesKey = if (labels.isEmpty()) "" else Integer.toHexString(labels.hashCode())
+        now.copy(mediaKey = key, anime = now.anime?.takeIf { key != known }?.let(::compact), episode = now.episode?.takeIf { key != known },
+            sources = labels.takeIf { sourcesKey != knownSources }, sourcesKey = sourcesKey,
+            sourceIndex = servers.indexOfFirst { it.url == playingUrl })
+    }
+    /** The TV's servers for the title playing, and the one in use: the phone may switch between them. */
+    @Volatile var playerSources: List<VideoSource> = emptyList()
+    @Volatile var playingUrl: String = ""
+    const val MAX_REMOTE_SOURCES = 20
+    private val reachableState = MutableStateFlow<Boolean?>(null)
+    /** Last exchange with the TV: true answered, false unreachable, null not tried yet. */
+    val reachable = reachableState.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val startMutex = Mutex()
     @Volatile private var server: ServerSocket? = null
+    @Volatile private var discovery: java.net.DatagramSocket? = null
+    @Volatile private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
     private val activeSocket = java.util.concurrent.atomic.AtomicReference<Socket?>()
     val commands = Channel<RemoteCommand>(16)
     val playerCommands = Channel<RemoteCommand>(16)
@@ -107,8 +169,10 @@ internal object RemoteLink {
     }
     fun restore(context: Context) { targetState.value = prefs(context).getString("paired_tv_host", null) }
     fun disconnect(context: Context) {
-        prefs(context).edit().remove("paired_tv_host").remove("paired_tv_token").apply()
+        prefs(context).edit().remove("paired_tv_host").remove("paired_tv_token")
+            .remove("remote_known").remove("remote_pushed").remove("remote_pushed_favorites").apply()
         targetState.value = null
+        reachableState.value = null
         remoteState.value = RemoteSnapshot()
     }
     suspend fun start(context: Context): String = withContext(Dispatchers.IO) { startMutex.withLock {
@@ -117,6 +181,26 @@ internal object RemoteLink {
             .flatMap { nic -> nic.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }.map { nic.name to it.hostAddress.orEmpty() } })
             ?: error("Connectez cet appareil au Wi-Fi local.")
         val secret = token(application)
+        if (discovery == null) runCatching {
+            // Answers the phone's "who has this pairing?" on the Wi-Fi, so a new address needs no new QR.
+            val socket = java.net.DatagramSocket(null).apply { reuseAddress = true; broadcast = true; bind(InetSocketAddress(PORT)) }
+            discovery = socket
+            multicast = runCatching {
+                (application.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+                    .createMulticastLock("tvsama-remote").apply { setReferenceCounted(false); acquire() }
+            }.getOrNull()
+            scope.launch {
+                val buffer = ByteArray(64)
+                while (!socket.isClosed) {
+                    val packet = java.net.DatagramPacket(buffer, buffer.size)
+                    try { socket.receive(packet) } catch (_: Exception) { break }
+                    if (discoveryAnswer(String(packet.data, 0, packet.length, Charsets.US_ASCII), token(application))) runCatching {
+                        val answer = "TVSAMA!".toByteArray(Charsets.US_ASCII)
+                        socket.send(java.net.DatagramPacket(answer, answer.size, packet.address, packet.port))
+                    }
+                }
+            }
+        }
         if (server == null) {
             val listener = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(PORT)) }
             server = listener
@@ -141,17 +225,24 @@ internal object RemoteLink {
                             val command = decodeCommand(readFrame(input))
                             startMutex.withLock {
                                 require(server === listener && command.token == secret)
-                                require(command.action in listOf("pair", "play", "open", "sync", "key", "toggle", "seek", "seek_by", "previous", "next", "sleep"))
+                                require(command.action in listOf("pair", "play", "preload", "open", "sync", "state", "key", "toggle", "seek", "seek_by", "previous", "next", "sleep", "source"))
                                 if (command.action == "key") require(command.query in listOf("back", "volume_up", "volume_down"))
                                 if (command.action == "seek_by") require(command.position in -120_000..120_000)
-                                if (command.action in listOf("play", "preload")) require(command.sources.isNotEmpty() && command.sources.all { s ->
-                                    Uri.parse(s.url).scheme in listOf("http", "https")
-                                })
-                                if (command.action == "sync") {
+                                if (command.action == "source") require(command.position in 0 until MAX_REMOTE_SOURCES)
+                                if (command.action in listOf("play", "preload")) require(command.sources.isNotEmpty() && command.sources.all(::remoteTransportable))
+                                if (command.action == "state") {
+                                    // Polled every second or two by the phone's remote: no disk, no parsing.
+                                    writeFrame(it, gson.toJson(RemoteSnapshot(playbackFor(command.query, command.knownSources), library = LibraryStore(application).libraryHash())))
+                                } else if (command.action == "sync") {
                                     val library = LibraryStore(application)
+                                    // Each merge writes only what is new; an unchanged push costs nothing.
                                     library.mergeHistory(command.history.take(200))
                                     library.mergeHiddenResume(command.hidden)
-                                    writeFrame(it, gson.toJson(RemoteSnapshot(playback.copy(anime = playback.anime?.let(::compact)), library.history().take(100).map { entry -> entry.copy(anime = entry.anime.copy(episodes = emptyList())) }, library.hiddenResumeTimes())))
+                                    command.favorites?.let { list -> library.mergeFavorites(list.take(300), command.favoritesAt) }
+                                    val hash = library.libraryHash()
+                                    writeFrame(it, gson.toJson(if (hash == command.known) RemoteSnapshot(playbackFor(command.query, command.knownSources), library = hash, unchanged = true)
+                                        else RemoteSnapshot(playbackFor(command.query, command.knownSources), library.history().take(100).map(::entry), library.hiddenResumeTimes(),
+                                            hash, favorites = library.favorites().take(300).map(::card), favoritesAt = library.favoritesAt())))
                                 } else {
                                     val accepted = command.action == "pair" || commands.trySend(command).isSuccess
                                     writeFrame(it, if (accepted) "OK" else "BUSY")
@@ -176,7 +267,11 @@ internal object RemoteLink {
             else -> 3
         } }.firstOrNull()?.second
 
-    fun stop() { val listener = server; server = null; listener?.close(); activeSocket.getAndSet(null)?.close() }
+    fun stop() {
+        val listener = server; server = null; listener?.close(); activeSocket.getAndSet(null)?.close()
+        discovery?.close(); discovery = null
+        runCatching { multicast?.release() }; multicast = null
+    }
     suspend fun resetPreferences(context: Context) {
         withContext(Dispatchers.IO) { startMutex.withLock {
             stop()
@@ -246,29 +341,125 @@ h1{font-size:28px;margin:0 0 8px}p{color:#b8b8b8;line-height:1.5}a.b{display:inl
         require((web || uri.scheme == "tvsama" && uri.host == "pair") && secret.matches(Regex("[a-zA-Z0-9]{12,64}"))) { "QR code TvSama invalide." }
         require(host.matches(Regex("[0-9.]{7,15}")) && java.net.InetAddress.getByName(host).isSiteLocalAddress) { "Ce QR code doit être renouvelé sur la télévision." }
         exchange(host, RemoteCommand(secret, "pair"))
-        prefs(context).edit().putString("paired_tv_host", host).putString("paired_tv_token", secret).apply()
+        prefs(context).edit().putString("paired_tv_host", host).putString("paired_tv_token", secret)
+            .remove("remote_known").remove("remote_pushed").remove("remote_pushed_favorites").apply()
         targetState.value = host
+        reachableState.value = true
     }
     suspend fun send(context: Context, command: RemoteCommand) {
-        val host = target.value ?: error("Aucun appareil associé.")
-        exchange(host, command.copy(token = prefs(context).getString("paired_tv_token", "").orEmpty()))
+        withTarget(context) { host -> exchange(host, command.copy(token = prefs(context).getString("paired_tv_token", "").orEmpty())) }
     }
+
+    /** The TV's playback, for the remote screen: a few hundred bytes, nothing read or written on the TV. */
+    suspend fun poll(context: Context): RemoteSnapshot = withContext(Dispatchers.IO) {
+        val previous = remoteState.value
+        val reply = withTarget(context) { host ->
+            exchange(host, RemoteCommand(token = prefs(context).getString("paired_tv_token", "").orEmpty(),
+                action = "state", query = previous.playback.mediaKey, knownSources = knownSources(previous)))
+        }
+        keepMedia(previous, decodeSnapshot(reply)).also { remoteState.value = it }
+    }
+
+    /**
+     * History, hidden resumes and Ma liste, both ways, by difference: the phone pushes only what
+     * it changed since the last exchange, the TV answers "unchanged" when the phone already holds
+     * its library. The TV thus does no work at all while nothing changes.
+     */
     suspend fun sync(context: Context) = withContext(Dispatchers.IO) {
-        val host = target.value ?: return@withContext
+        if (target.value == null) return@withContext
         val library = LibraryStore(context)
-        val reply = exchange(host, RemoteCommand(token = prefs(context).getString("paired_tv_token", "").orEmpty(),
-            action = "sync", history = library.history().take(100).map { entry -> entry.copy(anime = entry.anime.copy(episodes = emptyList())) }, hidden = library.hiddenResumeTimes()))
+        val settings = prefs(context)
+        val pushHistory = settings.getLong("remote_pushed", 0) != library.localChangeHash()
+        val favoritesAt = library.favoritesAt()
+        val pushFavorites = settings.getLong("remote_pushed_favorites", -1) != favoritesAt
+        val previous = remoteState.value
+        val reply = withTarget(context) { host ->
+            exchange(host, RemoteCommand(token = settings.getString("paired_tv_token", "").orEmpty(), action = "sync",
+                query = previous.playback.mediaKey, knownSources = knownSources(previous),
+                history = if (pushHistory) library.history().take(100).map(::entry) else emptyList(),
+                hidden = if (pushHistory) library.hiddenResumeTimes() else emptyMap(),
+                known = settings.getLong("remote_known", 0),
+                favorites = if (pushFavorites) library.favorites().take(300).map(::card) else null, favoritesAt = favoritesAt))
+        }
         val state = decodeSnapshot(reply)
-        library.mergeHistory(state.history)
-        library.mergeHiddenResume(state.hidden)
-        remoteState.value = state
+        if (!state.unchanged) {
+            library.mergeHistory(state.history)
+            library.mergeHiddenResume(state.hidden)
+            state.favorites?.let { library.mergeFavorites(it, state.favoritesAt) }
+        }
+        // What the phone now holds came from, or went to, the TV: neither is sent again.
+        settings.edit().putLong("remote_known", state.library).putLong("remote_pushed", library.localChangeHash())
+            .putLong("remote_pushed_favorites", library.favoritesAt()).apply()
+        remoteState.value = keepMedia(previous, state.copy(history = emptyList(), hidden = emptyMap(), favorites = null))
     }
+
+    /** The TV leaves out the title's details the phone already holds: keep them. */
+    private fun keepMedia(previous: RemoteSnapshot, next: RemoteSnapshot): RemoteSnapshot {
+        var playback = next.playback
+        val before = previous.playback
+        if (playback.anime == null && playback.mediaKey.isNotBlank() && playback.mediaKey == before.mediaKey)
+            playback = playback.copy(anime = before.anime, episode = before.episode)
+        if (playback.sources == null && playback.sourcesKey.isNotBlank() && playback.sourcesKey == before.sourcesKey)
+            playback = playback.copy(sources = before.sources)
+        return next.copy(playback = playback)
+    }
+    private fun knownSources(previous: RemoteSnapshot) = previous.playback.sourcesKey.takeIf { previous.playback.sources != null }.orEmpty()
+
+    /**
+     * Runs [block] on the paired TV. If the TV no longer answers at its address (the box restarted
+     * and got another one), it is looked for on the Wi-Fi once, by its pairing fingerprint, and
+     * the new address replaces the old one: no new QR code to scan.
+     */
+    private suspend fun <T> withTarget(context: Context, block: suspend (String) -> T): T {
+        val host = target.value ?: error("Aucun appareil associé.")
+        return try { block(host).also { reachableState.value = true } }
+        catch (e: CancellationException) { throw e }
+        catch (e: java.io.IOException) {
+            val found = rediscover(context)?.takeIf { it != host }
+            if (found == null) { reachableState.value = false; throw e }
+            prefs(context).edit().putString("paired_tv_host", found).apply()
+            targetState.value = found
+            try { block(found).also { reachableState.value = true } }
+            catch (again: java.io.IOException) { reachableState.value = false; throw again }
+        }
+    }
+
+    /** First eight bytes of the token's SHA-256: names the TV on the Wi-Fi without revealing its token. */
+    internal fun fingerprint(secret: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(secret.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }
+    internal fun discoveryAnswer(packet: String, secret: String): Boolean = packet == "TVSAMA?" + fingerprint(secret)
+
+    @Volatile private var lastDiscovery = 0L
+    /** Broadcasts "who has this pairing?" and returns the address that answers, at most once every 20 s. */
+    internal suspend fun rediscover(context: Context, targets: List<java.net.InetAddress> = broadcastTargets()): String? = withContext(Dispatchers.IO) {
+        val secret = prefs(context).getString("paired_tv_token", null) ?: return@withContext null
+        val now = System.currentTimeMillis()
+        if (now - lastDiscovery < 20_000) return@withContext null
+        lastDiscovery = now
+        runCatching {
+            java.net.DatagramSocket().use { socket ->
+                socket.broadcast = true; socket.soTimeout = 1500
+                val message = ("TVSAMA?" + fingerprint(secret)).toByteArray(Charsets.US_ASCII)
+                targets.forEach { address -> runCatching { socket.send(java.net.DatagramPacket(message, message.size, address, PORT)) } }
+                val buffer = ByteArray(16)
+                val packet = java.net.DatagramPacket(buffer, buffer.size)
+                socket.receive(packet)
+                packet.address.takeIf { String(packet.data, 0, packet.length, Charsets.US_ASCII) == "TVSAMA!" &&
+                    (it.isSiteLocalAddress || it.isLoopbackAddress) }?.hostAddress
+            }
+        }.getOrNull()
+    }
+    internal fun resetDiscoveryPace() { lastDiscovery = 0 }
+    private fun broadcastTargets(): List<java.net.InetAddress> = (runCatching {
+        NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
+            .flatMap { nic -> nic.interfaceAddresses.mapNotNull { it.broadcast } }
+    }.getOrDefault(emptyList()) + java.net.InetAddress.getByName("255.255.255.255")).distinct()
     private suspend fun exchange(host: String, command: RemoteCommand) = withContext(Dispatchers.IO) {
         Socket().use {
             it.connect(InetSocketAddress(host, PORT), 3000); it.soTimeout = 4000
             writeFrame(it, gson.toJson(command.copy(anime = command.anime?.let(::compact))))
             val reply = readFrame(it.getInputStream())
-            if (command.action != "sync") check(reply == "OK") { "La télévision est occupée. Réessayez." }
+            if (command.action !in listOf("sync", "state")) check(reply == "OK") { "La télévision est occupée. Réessayez." }
             reply
         }
     }

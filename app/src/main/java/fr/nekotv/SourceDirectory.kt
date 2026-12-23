@@ -217,3 +217,16 @@ internal fun selectDirectoryEntry(entries: List<DirectorySource>, aliases: Map<S
     return best(entries.filter { key(it.slug) == key(aliases[name] ?: name) })
         ?: best(entries.filter { key(it.name) == key(name) })
 }
+
+/** When the sites' addresses are checked in the background: rarely, and only while the app rests. */
+internal object AddressRefresh {
+    const val CHECKED_AT = "addresses_checked_at"
+    private const val EVERY = 3 * 60 * 60_000L
+
+    fun due(checkedAt: Long, now: Long = System.currentTimeMillis()) = checkedAt <= 0 || now - checkedAt >= EVERY || now < checkedAt
+
+    /** Nothing that needs the network or the processor more than this quiet sweep. */
+    fun quiet(playing: Boolean, launching: Boolean, resolving: Boolean, refreshingSources: Boolean, verifying: Boolean,
+        validating: Boolean, catalogueLoading: Boolean, pageLoading: Boolean, loadingMore: Boolean): Boolean =
+        !playing && !launching && !resolving && !refreshingSources && !verifying && !validating && !catalogueLoading && !pageLoading && !loadingMore
+}
