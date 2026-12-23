@@ -88,7 +88,13 @@ internal object TitleFacts {
             parts[3].toDoubleOrNull() ?: 0.0, parts.getOrNull(4)?.toIntOrNull(), parts.getOrNull(5)?.toIntOrNull() ?: 0)
     }
 
-    fun known(context: Context, item: Anime): Facts? = decode(prefs(context).getString(key(item), null))
+    fun known(context: Context, item: Anime): Facts? {
+        val prefs = prefs(context)
+        decode(prefs.getString(key(item), null))?.let { return it }
+        // A card looked up without its year, opened once the site has given it one.
+        val year = CatalogIdentity.effectiveYear(item) ?: return null
+        return decode(prefs.getString(key(item.copy(year = null, firstAired = null)), null))?.takeIf { it.year == year }
+    }
 
     /** The card as the suggestions see it: its own fields first, TMDb's where it has none. */
     fun apply(item: Anime, facts: Facts?): Anime {

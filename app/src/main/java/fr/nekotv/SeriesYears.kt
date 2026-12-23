@@ -54,3 +54,56 @@ internal object SeriesYears {
         }
     }
 }
+
+/**
+ * When each season of a series came out (TMDb), for the season buttons: one request per series,
+ * kept on the device a week. Only seasons TMDb numbers like the site get a date.
+ */
+internal object SeasonDates {
+    private const val PREFS = "tmdb_season_dates"
+    private const val TTL = 7 * 24 * 60 * 60_000L
+    private val memory = BoundedCache<Int, Map<Int, String>>(24)
+
+    internal fun parse(details: JSONObject): Map<Int, String> {
+        val seasons = details.optJSONArray("seasons") ?: return emptyMap()
+        return (0 until seasons.length()).mapNotNull { seasons.optJSONObject(it) }.mapNotNull { season ->
+            val date = season.optString("air_date").takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) } ?: return@mapNotNull null
+            season.optInt("season_number", -1).takeIf { it >= 0 }?.let { it to date }
+        }.toMap()
+    }
+
+    internal fun encode(dates: Map<Int, String>, at: Long) = JSONObject().put("at", at)
+        .put("dates", JSONObject(dates.mapKeys { it.key.toString() })).toString()
+    internal fun decode(raw: String?, now: Long): Map<Int, String>? = runCatching {
+        val root = JSONObject(raw ?: return null)
+        if (now - root.optLong("at") !in 0 until TTL) return null
+        val dates = root.optJSONObject("dates") ?: return null
+        dates.keys().asSequence().mapNotNull { key -> key.toIntOrNull()?.let { it to dates.optString(key) } }.toMap()
+    }.getOrNull()
+
+    suspend fun of(context: Context, tmdbId: Int): Map<Int, String> = withContext(Dispatchers.IO) {
+        memory[tmdbId]?.let { return@withContext it }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        decode(prefs.getString(tmdbId.toString(), null), now)?.let { return@withContext it.also { memory[tmdbId] = it } }
+        val token = tmdbToken().takeIf { it.isNotBlank() } ?: return@withContext emptyMap()
+        try {
+            val dates = parse(getJson("/3/tv/$tmdbId?language=fr-FR", token))
+            prefs.edit().apply { if (prefs.all.size > 300) clear() }.putString(tmdbId.toString(), encode(dates, now)).apply()
+            dates.also { memory[tmdbId] = it }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyMap() }
+    }
+
+    /** "Saison 2 · 2009": the year only, so the buttons stay short. */
+    fun chip(number: Int, date: String?): String {
+        val name = if (number == 0) "Épisodes spéciaux" else "Saison $number"
+        val year = date?.take(4)?.takeIf { number > 0 && it.length == 4 }
+        return if (year != null) "$name · $year" else name
+    }
+
+    /** A season still to come: "Sortie prévue le 12 mars 2027". Nothing for a season already out. */
+    fun upcoming(date: String?, today: java.time.LocalDate = java.time.LocalDate.now()): String? {
+        val day = runCatching { java.time.LocalDate.parse(date.orEmpty()) }.getOrNull()?.takeIf { it.isAfter(today) } ?: return null
+        return "Sortie prévue le " + day.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.FRENCH))
+    }
+}
