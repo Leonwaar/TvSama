@@ -1,15 +1,29 @@
-# Generated Android / Gradle files
+# Gradle / Android
 .gradle/
 .kotlin/
 **/build/
-local.properties
 *.apk
 *.aab
-*.jks
-*.keystore
 .idea/
 *.iml
+.DS_Store
 
-# Test runs write provider HTTP caches here
-app/cacheDir/
+# Clés et réglages locaux : jamais dans le dépôt.
+# Le jeton TMDb se met dans ~/.gradle/gradle.properties (tmdbReadToken=…)
+# ou dans la variable TMDB_READ_TOKEN ; le build l'intègre à l'APK.
+local.properties
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+.env
+.env.*
+*.pem
+*.p12
+google-services.json
+
+# Caches HTTP et rapports écrits par les tests
+**/cacheDir/
 scripts/__pycache__/
+/verification/*
+!/verification/README.md
