@@ -9,3 +9,7 @@ local.properties
 *.keystore
 .idea/
 *.iml
+
+# Test runs write provider HTTP caches here
+app/cacheDir/
+scripts/__pycache__/

@@ -13,7 +13,7 @@ paths = [root / p for p in (
     ".gradle", ".kotlin", "build", "app/build", "streamflix/.gradle", "streamflix/build",
     "streamflix/app/build", "streamflix/navigation/build", "streamflix/retrofit-jsoup-converter/build",
     "windows/dist", "windows/node_modules", "app/src/main/java/fr/nekotv/MainActivity.kt.backup",
-    "scripts/__pycache__",
+    "scripts/__pycache__", "app/cacheDir", "window.xml",
 )]
 for pattern in ("*.apk", "*.apk.idsig", "*.apk.sha256", "*.exe", "*.exe.sha256"):
     paths.extend((root / "releases").glob(pattern))

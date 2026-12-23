@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -22,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -109,14 +112,12 @@ fun AdvancedSettings() {
             }.onFailure { feedback = "Restauration impossible : ${it.localizedMessage}" }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Sauvegarde et informations", style = MaterialTheme.typography.titleLarge)
-        Text("Exportez vos favoris, votre historique et vos sources dans un fichier personnel.")
-        OutlinedButton(onClick = { export.launch("TvSama-sauvegarde.json") }) { Text("Exporter ma bibliothèque") }
-        OutlinedButton(onClick = { restore.launch(arrayOf("application/json", "text/plain")) }) { Text("Restaurer une sauvegarde") }
-        OutlinedButton(onClick = { showLicenses = true }) { Text("Crédits et licences") }
-        if (feedback.isNotEmpty()) Text(feedback)
+    SettingButtons {
+        Action("Exporter ma bibliothèque", settingWide()) { export.launch("TvSama-sauvegarde.json") }
+        Action("Restaurer une sauvegarde", settingWide()) { restore.launch(arrayOf("application/json", "text/plain")) }
+        Action("Crédits et licences", settingWide()) { showLicenses = true }
     }
+    if (feedback.isNotEmpty()) Text(feedback, color = Muted, fontSize = 13.sp)
     pendingRestore?.let { files ->
         AlertDialog(
             onDismissRequest = { pendingRestore = null },

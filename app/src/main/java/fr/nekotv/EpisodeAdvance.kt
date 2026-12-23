@@ -64,3 +64,75 @@ internal fun EpisodeSegments?.autoOutro(duration: Long): IntroSegment? {
     val start = maxOf(lastStart, boundedSegment(postCredits, duration, true)?.end ?: 0)
     return IntroSegment(start, duration).takeIf { start < duration }
 }
+
+/**
+ * Intro/outro handling: during the [window] before a segment a countdown offers « Ne pas passer ».
+ * Without an answer the intro is skipped and the outro starts the next episode (prefetched as soon
+ * as the countdown appears). A segment the viewer jumped into, or declined, plays normally.
+ */
+internal class SegmentCountdown(private val window: Long = 6_000) {
+    sealed interface Outcome {
+        object None : Outcome
+        object Prefetch : Outcome
+        object NextEpisode : Outcome
+        data class Seek(val to: Long) : Outcome
+    }
+    data class Prompt(val segment: SkipSegment, val secondsLeft: Int, val nextEpisode: Boolean)
+
+    private val armed = mutableSetOf<Long>()
+    private val handled = mutableSetOf<Long>()
+    private var prefetched = false
+    var prompt: Prompt? = null
+        private set
+
+    /** When the skip happens: the segment start, or later for one at the very start of the video. */
+    fun deadline(segment: SkipSegment): Long = if (segment.range.start >= window) segment.range.start
+        else minOf(window, segment.range.end - 1_000).coerceAtLeast(segment.range.start)
+
+    private fun openingIntro(segment: SkipSegment) = !segment.ending && segment.range.start < 2_000
+
+    fun decline() { prompt?.let { handled += it.segment.range.start }; prompt = null }
+
+    /** The skip target of [segment], or null when nothing would follow it. */
+    private fun target(segment: SkipSegment, duration: Long, hasNext: Boolean, postCredits: IntroSegment?): Outcome? = when {
+        !segment.ending -> Outcome.Seek(segment.range.end)
+        // Credits before a post-credits scene: go to the scene, the next episode comes after it.
+        postCredits != null && segment.range.end <= postCredits.start -> Outcome.Seek(segment.range.end)
+        hasNext -> Outcome.NextEpisode
+        else -> null
+    }
+
+    fun update(position: Long, duration: Long, segments: List<SkipSegment>, hasNext: Boolean, postCredits: IntroSegment? = null): Outcome {
+        prompt = null
+        if (duration <= 0 || position < 0) return Outcome.None
+        var outcome: Outcome = Outcome.None
+        for (segment in segments) {
+            val key = segment.range.start
+            val deadline = deadline(segment)
+            val start = (deadline - window).coerceAtLeast(0)
+            // Going back before the countdown makes the segment eligible again.
+            if (position < start - 1_000) { handled -= key; armed -= key; continue }
+            val action = target(segment, duration, hasNext, postCredits) ?: continue
+            if (key in handled) continue
+            // An intro at the very start is skipped straight away, without a countdown. Only while
+            // playback is in its first seconds: a seek deep into it stays the viewer's choice.
+            if (openingIntro(segment)) {
+                if (position < segment.range.end - 1_000) { handled += key; if (position < segment.range.start + window) return action }
+                continue
+            }
+            if (position < deadline) {
+                if (position >= start) {
+                    armed += key
+                    val next = action == Outcome.NextEpisode
+                    prompt = Prompt(segment, ((deadline - position + 999) / 1_000).toInt(), next)
+                    if (next && !prefetched) { prefetched = true; outcome = Outcome.Prefetch }
+                }
+            } else if (position < segment.range.end) {
+                handled += key
+                // A jump straight into the segment is the viewer's choice: no automatic skip.
+                if (armed.remove(key)) return action
+            } else handled += key
+        }
+        return outcome
+    }
+}

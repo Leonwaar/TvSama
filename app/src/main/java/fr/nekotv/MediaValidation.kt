@@ -70,7 +70,7 @@ internal suspend fun validateLiveSource(source: VideoSource, minimumVodDurationM
             }
         }
         val (resolved, bytes) = sample(source.url, 65_536)
-        val type = mediaMimeType(bytes) ?: return@withContext null
+        val type = mediaMimeType(bytes) ?: error("Réponse sans format vidéo reconnu")
         var quality = source.quality
         if (type == "application/x-mpegURL") {
             var address = resolved
@@ -101,7 +101,7 @@ internal suspend fun validateLiveSource(source: VideoSource, minimumVodDurationM
                 check(data.isNotEmpty() && !text.startsWith("<") && data.size % 16 == 0) { "Segment chiffré invalide" }
             } else check(mediaMimeType(data) in listOf("video/mp2t", "video/mp4") ||
                 data.size > 2 && data[0] == 0xff.toByte() && data[1].toInt() and 0xf6 == 0xf0) { "Conteneur de segment invalide" }
-            if (verifyLanguage && source.language in listOf("VF", "VOSTFR")) {
+            if (verifyLanguage && source.language in listOf("VF", "VOSTFR", "VO")) {
                 val info = parseHlsLanguageInfo(master)
                 if (info != null) {
                     check(audioMatchesRequested(source.language, source.originalLanguage, info.audio)) {
@@ -195,6 +195,7 @@ internal fun audioMatchesRequested(requested: String, original: String?, languag
     if (tags.isEmpty()) return true
     return when (requested) {
         "VF" -> "fr" in tags
+        "VO" -> mediaLanguageTag(original)?.let { it in tags } ?: tags.any { it != "fr" }
         "VOSTFR" -> {
             val known = original?.trim()?.lowercase()?.takeIf { it.matches(Regex("[a-z]{2,3}")) }
             if (known != null && known != "fr") known in tags else tags.any { it != "fr" }
@@ -212,6 +213,51 @@ internal fun subtitlesMatchRequested(requested: String, languages: List<String>)
 /** Confirms the manifest exposes a French subtitle rendition that ExoPlayer can select. */
 internal suspend fun hlsDeclaresFrenchSubtitles(source: VideoSource): Boolean =
     hlsLanguageInfo(source)?.subtitles?.contains("fr") == true
+
+/**
+ * Probes an HLS source to confirm it matches the expected program duration.
+ * Returns false if the duration is too short for a movie/series or cannot be determined.
+ */
+internal suspend fun validateProgramDuration(source: VideoSource, tag: String?, live: Boolean): Boolean = withContext(Dispatchers.IO) {
+    if (live || tag !in listOf("Film", "Série")) return@withContext true
+    // Un probe HEAD/Range n'a de sens que pour un manifeste HLS ; les autres conteneurs
+    // (MP4, DASH…) sont laissés au lecteur et au portail de durée existant.
+    if (!source.url.lowercase().endsWith(".m3u8")) return@withContext true
+    try {
+        val request = okhttp3.Request.Builder().url(source.url)
+            .header("User-Agent", com.streamflixreborn.streamflix.providers.TvSamaAnimeProvider.USER_AGENT)
+            .apply { source.headers.forEach { (k, v) -> header(k, v) } }
+            .header("Range", "bytes=0-65535")
+            .build()
+        MediaNetwork.probeClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@withContext true
+            val bytes = response.body?.bytes() ?: return@withContext true
+            val type = mediaMimeType(bytes)
+            if (type != "application/x-mpegURL") return@withContext true
+
+            var playlist = bytes.toString(Charsets.UTF_8)
+            var address = response.request.url.toString()
+            var duration = hlsVodDurationMs(playlist)
+
+            if (duration == null) {
+                val probe = hlsProbe(playlist, address)
+                if (probe.variant != null) {
+                    val varReq = okhttp3.Request.Builder().url(probe.variant)
+                        .header("User-Agent", com.streamflixreborn.streamflix.providers.TvSamaAnimeProvider.USER_AGENT)
+                        .apply { source.headers.forEach { (k, v) -> header(k, v) } }
+                        .build()
+                    MediaNetwork.probeClient.newCall(varReq).execute().use { varResp ->
+                        if (varResp.isSuccessful) {
+                            val varPlaylist = varResp.body?.string() ?: ""
+                            duration = hlsVodDurationMs(varPlaylist)
+                        }
+                    }
+                }
+            }
+            programDurationIssue(tag, duration ?: 0L, live) == null
+        }
+    } catch (_: Exception) { true }
+}
 
 /** Select only published playlist/segment URIs, never an ad URL or an empty manifest. */
 internal fun hlsProbe(playlist: String, address: String): HlsProbe {

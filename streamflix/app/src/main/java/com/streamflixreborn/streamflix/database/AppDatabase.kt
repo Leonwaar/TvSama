@@ -6,10 +6,24 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.streamflixreborn.streamflix.database.dao.DownloadJobDao
+import com.streamflixreborn.streamflix.database.dao.EpisodeDao
+import com.streamflixreborn.streamflix.database.dao.MovieDao
+import com.streamflixreborn.streamflix.database.dao.SeasonDao
+import com.streamflixreborn.streamflix.database.dao.TvShowDao
 import com.streamflixreborn.streamflix.database.entities.DownloadJob
+import com.streamflixreborn.streamflix.utils.UserPreferences
 
-class AppDatabase private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "streamflix_downloads.db", null, 1) {
+class AppDatabase private constructor(context: Context, private val providerName: String) :
+    SQLiteOpenHelper(context.applicationContext, "streamflix_downloads.db", null, 3) {
+
+    private val appContext = context.applicationContext
+    private val mediaDatabase get() = MediaDatabase.getInstance(appContext, providerName)
+
+    fun movieDao(): MovieDao = mediaDatabase.movieDao()
+    fun tvShowDao(): TvShowDao = mediaDatabase.tvShowDao()
+    fun seasonDao(): SeasonDao = mediaDatabase.seasonDao()
+    fun episodeDao(): EpisodeDao = mediaDatabase.episodeDao()
+    fun runInTransaction(block: () -> Unit) = mediaDatabase.runInTransaction(block)
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -31,13 +45,32 @@ class AppDatabase private constructor(context: Context) :
                 localPath TEXT,
                 priority INTEGER NOT NULL,
                 createdAt INTEGER NOT NULL,
-                updatedAt INTEGER NOT NULL
+                updatedAt INTEGER NOT NULL,
+                magnetUri TEXT,
+                fileIndex INTEGER NOT NULL DEFAULT -1,
+                showTitle TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '',
+                season INTEGER NOT NULL DEFAULT 0,
+                episode INTEGER NOT NULL DEFAULT 0,
+                sizeBytes INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE download_jobs ADD COLUMN magnetUri TEXT")
+            db.execSQL("ALTER TABLE download_jobs ADD COLUMN fileIndex INTEGER NOT NULL DEFAULT -1")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE download_jobs ADD COLUMN showTitle TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE download_jobs ADD COLUMN poster TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE download_jobs ADD COLUMN season INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE download_jobs ADD COLUMN episode INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE download_jobs ADD COLUMN sizeBytes INTEGER NOT NULL DEFAULT 0")
+        }
+    }
 
     private val dao = object : DownloadJobDao {
         override fun getAllJobs(): List<DownloadJob> {
@@ -93,6 +126,13 @@ class AppDatabase private constructor(context: Context) :
         put("priority", priority)
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
+        put("magnetUri", magnetUri)
+        put("fileIndex", fileIndex)
+        put("showTitle", showTitle)
+        put("poster", poster)
+        put("season", season)
+        put("episode", episode)
+        put("sizeBytes", sizeBytes)
     }
 
     private fun Cursor.toDownloadJob() = DownloadJob(
@@ -113,15 +153,31 @@ class AppDatabase private constructor(context: Context) :
         priority = getInt(getColumnIndexOrThrow("priority")),
         createdAt = getLong(getColumnIndexOrThrow("createdAt")),
         updatedAt = getLong(getColumnIndexOrThrow("updatedAt")),
+        magnetUri = getString(getColumnIndexOrThrow("magnetUri")),
+        fileIndex = getInt(getColumnIndexOrThrow("fileIndex")),
+        showTitle = getString(getColumnIndexOrThrow("showTitle")),
+        poster = getString(getColumnIndexOrThrow("poster")),
+        season = getInt(getColumnIndexOrThrow("season")),
+        episode = getInt(getColumnIndexOrThrow("episode")),
+        sizeBytes = getLong(getColumnIndexOrThrow("sizeBytes")),
     )
 
     companion object {
-        @Volatile
-        private var instance: AppDatabase? = null
+        private val instances = mutableMapOf<String, AppDatabase>()
 
         fun getInstance(context: Context): AppDatabase =
-            instance ?: synchronized(this) {
-                instance ?: AppDatabase(context).also { instance = it }
-            }
+            getInstanceForProvider(UserPreferences.currentProvider?.name ?: "default", context)
+
+        fun getInstanceForProvider(providerName: String, context: Context): AppDatabase = synchronized(this) {
+            instances.getOrPut(providerName) { AppDatabase(context, providerName) }
+        }
+
+        fun resetInstance() = synchronized(this) {
+            instances.values.forEach { it.close() }
+            instances.clear()
+            MediaDatabase.resetInstances()
+        }
+
+        fun databaseNameFor(providerName: String) = "${providerName.lowercase()}.db"
     }
 }

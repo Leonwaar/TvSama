@@ -32,6 +32,6 @@ internal object AlloCineReleases {
         val rating = card.select(".rating-item").firstOrNull { it.selectFirst(".rating-title")?.text()?.contains("Spectateurs") == true }
             ?.selectFirst(".stareval-note")?.text()?.replace(',', '.')?.toDoubleOrNull()?.times(2) ?: 0.0
         Anime(title, "Film", emptyList(), link.absUrl("href"), poster, card.selectFirst(".synopsis .content-txt")?.text().orEmpty(), date.year,
-            card.select(".meta-body-info .dark-grey-link").map { it.text() }, firstAired = date.toString(), rating = rating)
+            card.select(".meta-body-info .dark-grey-link").map { it.text() }, firstAired = date.toString(), rating = rating, provider = "AlloCiné")
     }.distinctBy { it.id }
 }

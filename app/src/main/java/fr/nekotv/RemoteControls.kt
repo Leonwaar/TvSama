@@ -35,7 +35,7 @@ internal fun RemoteControls(onBack: () -> Unit) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     if (target == null) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionTitle("Télécommande", "Associez d’abord votre télévision par QR code.")
+            SectionTitle("Télécommande", "Scannez le QR code de la télévision.")
             CastRouteButton(Modifier.size(56.dp))
             Action("Retour", onClick = onBack)
         }
@@ -48,21 +48,8 @@ internal fun RemoteControls(onBack: () -> Unit) {
     } }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        SectionTitle("Télécommande", playback.title.ifBlank { "Télévision liée · choisissez un programme" })
+        SectionTitle("Télécommande", playback.title.ifBlank { "Aucune lecture en cours sur la télévision" })
         if (error.isNotBlank()) Text(error, color = Coral)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Action("← Retour") { command("key", key = "back") }
-            Action("Accueil TV") { command("key", key = "home") }
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            RemoteKey("Haut", R.drawable.ic_remote_up) { command("key", key = "up") }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                RemoteKey("Gauche", R.drawable.ic_remote_left) { command("key", key = "left") }
-                Action("OK", Modifier.size(80.dp), primary = true) { command("key", key = "ok") }
-                RemoteKey("Droite", R.drawable.ic_remote_right) { command("key", key = "right") }
-            }
-            RemoteKey("Bas", R.drawable.ic_remote_down) { command("key", key = "down") }
-        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             RemoteSeekKey("Reculer de 15 secondes, maintenir pour accélérer", R.drawable.ic_remote_rewind) { command("seek_by", -it) }
             IconAction(if (playback.playing) R.drawable.ic_remote_pause else R.drawable.ic_remote_play,
@@ -85,6 +72,7 @@ internal fun RemoteControls(onBack: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Action("Son −") { command("key", key = "volume_down") }
             Action("Son +") { command("key", key = "volume_up") }
+            Action("Arrêter") { command("key", key = "back") }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             CastRouteButton(Modifier.size(52.dp))
@@ -94,9 +82,6 @@ internal fun RemoteControls(onBack: () -> Unit) {
     }
 }
 
-@Composable
-private fun RemoteKey(description: String, icon: Int, onClick: () -> Unit) =
-    IconAction(icon, description, Modifier.size(64.dp), tint = Color.White, onClick = onClick)
 
 @Composable
 private fun RemoteSeekKey(description: String, icon: Int, onSeek: (Long) -> Unit) {

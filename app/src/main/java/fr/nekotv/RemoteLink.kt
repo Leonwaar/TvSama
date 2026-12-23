@@ -48,6 +48,7 @@ internal object RemoteLink {
         requireNotNull(command.hidden).forEach { (key, value) -> requireNotNull(key); requireNotNull(value) }
         command.anime?.let(::validateAnime); command.episode?.let(::validateEpisode)
         require(command.action !in listOf("play", "preload") || command.anime != null && command.sources.isNotEmpty())
+        require(command.action != "open" || command.anime != null)
     }
     internal fun decodeSnapshot(raw: String): RemoteSnapshot = gson.fromJson(raw, RemoteSnapshot::class.java).also { state ->
         requireNotNull(state)
@@ -112,9 +113,9 @@ internal object RemoteLink {
     }
     suspend fun start(context: Context): String = withContext(Dispatchers.IO) { startMutex.withLock {
         val application = context.applicationContext
-        val host = NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList() }.filterIsInstance<Inet4Address>()
-            .firstOrNull { it.isSiteLocalAddress }?.hostAddress ?: error("Connectez cet appareil au Wi-Fi local.")
+        val host = lanAddress(NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback && !it.isVirtual }
+            .flatMap { nic -> nic.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }.map { nic.name to it.hostAddress.orEmpty() } })
+            ?: error("Connectez cet appareil au Wi-Fi local.")
         val secret = token(application)
         if (server == null) {
             val listener = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(PORT)) }
@@ -127,11 +128,21 @@ internal object RemoteLink {
                     socket.use {
                         runCatching {
                             it.soTimeout = 3000
-                            val command = decodeCommand(readFrame(it))
+                            // A phone's ordinary camera opens the QR as a web address: answer it with a
+                            // page that hands the pairing to TvSama. App frames start with a zero byte.
+                            val input = java.io.BufferedInputStream(it.getInputStream())
+                            input.mark(4); val first = input.read(); input.reset()
+                            if (first == 'G'.code) {
+                                val request = readHttpHead(input)
+                                val page = pairingPage(request, secret, it.localAddress.hostAddress.orEmpty(), application.packageName)
+                                writeHttp(it, page)
+                                return@runCatching
+                            }
+                            val command = decodeCommand(readFrame(input))
                             startMutex.withLock {
                                 require(server === listener && command.token == secret)
-                                require(command.action in listOf("pair", "search", "play", "preload", "sync", "key", "toggle", "seek", "seek_by", "previous", "next", "episode", "sleep"))
-                                if (command.action == "key") require(remoteKeyCode(command.query) != null)
+                                require(command.action in listOf("pair", "play", "open", "sync", "key", "toggle", "seek", "seek_by", "previous", "next", "sleep"))
+                                if (command.action == "key") require(command.query in listOf("back", "volume_up", "volume_down"))
                                 if (command.action == "seek_by") require(command.position in -120_000..120_000)
                                 if (command.action in listOf("play", "preload")) require(command.sources.isNotEmpty() && command.sources.all { s ->
                                     Uri.parse(s.url).scheme in listOf("http", "https")
@@ -152,17 +163,29 @@ internal object RemoteLink {
                 }
             }
         }
-        Uri.Builder().scheme("tvsama").authority("pair").appendQueryParameter("host", host)
-            .appendQueryParameter("token", secret).appendQueryParameter("device", android.os.Build.MODEL).build().toString()
+        pairingUrl(host, secret, android.os.Build.MODEL)
     }
     }
+    /** Wi-Fi/Ethernet first: VPN, hotspot-bridge or container interfaces are unreachable from the phone. */
+    internal fun lanAddress(candidates: List<Pair<String, String>>): String? = candidates
+        .filter { (name, address) -> address.isNotBlank() && !Regex("(?i)^(tun|ppp|rmnet|ccmni|docker|veth|br-|virbr|dummy)").containsMatchIn(name) }
+        .sortedBy { (name, address) -> when {
+            Regex("(?i)^(wlan|wifi|eth|en)").containsMatchIn(name) && address.startsWith("192.168.") -> 0
+            Regex("(?i)^(wlan|wifi|eth|en)").containsMatchIn(name) -> 1
+            address.startsWith("192.168.") -> 2
+            else -> 3
+        } }.firstOrNull()?.second
+
     fun stop() { val listener = server; server = null; listener?.close(); activeSocket.getAndSet(null)?.close() }
     suspend fun resetPreferences(context: Context) {
         withContext(Dispatchers.IO) { startMutex.withLock {
             stop()
             // Explicit defaults also notify observers on Android versions before R.
-            check(prefs(context).edit().clear().putBoolean("oled", false).putBoolean("motion", true)
+            // Animations return to what the hardware supports (off on a weak projector), not always on.
+            check(prefs(context).edit().clear().putBoolean("oled", false)
+                .putBoolean("motion", !LowResourceDevice.detected(context.applicationContext))
                 .putString("density", "Confort").putBoolean("subtitles", true).commit()) { "Réinitialisation impossible" }
+            LowResourceDevice.setMode(context.applicationContext, "Auto")
             targetState.value = null
             remoteState.value = RemoteSnapshot()
             while (commands.tryReceive().isSuccess) { }
@@ -173,11 +196,54 @@ internal object RemoteLink {
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Pairing can restart the listener when Wi-Fi returns. */ }
     }
+    /**
+     * The QR code: a plain web address of the TV itself, so any camera app opens it (the page then
+     * opens TvSama); TvSama's own scanner reads it directly. tvsama://pair links stay accepted.
+     */
+    internal fun pairingUrl(host: String, secret: String, device: String): String =
+        Uri.Builder().scheme("http").encodedAuthority("$host:$PORT").path("/pair")
+            .appendQueryParameter("token", secret).appendQueryParameter("device", device).build().toString()
+
+    /** The web page for an outside scanner: a button (and an automatic try) that opens TvSama. */
+    internal fun pairingPage(requestLine: String, secret: String, host: String, packageName: String): String? {
+        val target = requestLine.split(' ').getOrNull(1) ?: return null
+        val uri = Uri.parse("http://$host$target")
+        if (uri.path != "/pair" || uri.getQueryParameter("token") != secret || !host.matches(Regex("[0-9.]{7,15}"))) return null
+        val device = uri.getQueryParameter("device").orEmpty().take(60)
+        val deepLink = "pair?host=$host&token=$secret&device=${Uri.encode(device)}"
+        val intent = "intent://$deepLink#Intent;scheme=tvsama;package=$packageName;end"
+        return """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TvSama</title><style>body{margin:0;background:#0e0e0e;color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:56px 22px}
+h1{font-size:28px;margin:0 0 8px}p{color:#b8b8b8;line-height:1.5}a.b{display:inline-block;margin:26px 0;background:#c8f36b;color:#000;padding:16px 30px;border-radius:14px;font-weight:700;font-size:18px;text-decoration:none}</style></head>
+<body><h1>TvSama</h1><p>Associer ce téléphone à la télévision.</p><a class="b" id="open" href="$intent">Ouvrir dans TvSama</a>
+<p>Rien ne s’ouvre ? Installez TvSama sur ce téléphone, puis scannez à nouveau.<br>Le téléphone doit être sur le même Wi‑Fi que la TV.</p>
+<script>setTimeout(function(){location.href=document.getElementById('open').href},150)</script></body></html>"""
+    }
+
+    private fun readHttpHead(input: java.io.InputStream): String {
+        val head = StringBuilder()
+        var lines = 0; var line = StringBuilder()
+        while (head.length < 8192) {
+            val c = input.read(); if (c < 0) break
+            if (c == '\n'.code) { if (line.isBlank()) break; if (lines++ == 0) head.append(line.trim()); line = StringBuilder() }
+            else line.append(c.toChar())
+        }
+        return head.toString()
+    }
+
+    private fun writeHttp(socket: Socket, page: String?) {
+        val body = (page ?: "Introuvable").toByteArray(Charsets.UTF_8)
+        val head = "HTTP/1.1 ${if (page != null) "200 OK" else "404 Not Found"}\r\nContent-Type: text/${if (page != null) "html" else "plain"}; charset=utf-8\r\n" +
+            "Content-Length: ${body.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        socket.getOutputStream().apply { write(head.toByteArray(Charsets.US_ASCII)); write(body); flush() }
+    }
+
     suspend fun pair(context: Context, raw: String) {
         val uri = Uri.parse(raw)
-        val host = uri.getQueryParameter("host").orEmpty()
+        val web = uri.scheme == "http" && uri.port == PORT && uri.path == "/pair"
+        val host = if (web) uri.host.orEmpty() else uri.getQueryParameter("host").orEmpty()
         val secret = uri.getQueryParameter("token").orEmpty()
-        require(uri.scheme == "tvsama" && uri.host == "pair" && secret.matches(Regex("[a-zA-Z0-9]{12,64}"))) { "QR code TvSama invalide." }
+        require((web || uri.scheme == "tvsama" && uri.host == "pair") && secret.matches(Regex("[a-zA-Z0-9]{12,64}"))) { "QR code TvSama invalide." }
         require(host.matches(Regex("[0-9.]{7,15}")) && java.net.InetAddress.getByName(host).isSiteLocalAddress) { "Ce QR code doit être renouvelé sur la télévision." }
         exchange(host, RemoteCommand(secret, "pair"))
         prefs(context).edit().putString("paired_tv_host", host).putString("paired_tv_token", secret).apply()
@@ -201,13 +267,13 @@ internal object RemoteLink {
         Socket().use {
             it.connect(InetSocketAddress(host, PORT), 3000); it.soTimeout = 4000
             writeFrame(it, gson.toJson(command.copy(anime = command.anime?.let(::compact))))
-            val reply = readFrame(it)
+            val reply = readFrame(it.getInputStream())
             if (command.action != "sync") check(reply == "OK") { "La télévision est occupée. Réessayez." }
             reply
         }
     }
-    private fun readFrame(socket: Socket): String {
-        val input = DataInputStream(socket.getInputStream())
+    private fun readFrame(stream: java.io.InputStream): String {
+        val input = DataInputStream(stream)
         val size = input.readInt(); require(size in 1..MAX_FRAME)
         return ByteArray(size).also { input.readFully(it) }.toString(Charsets.UTF_8)
     }

@@ -2,6 +2,8 @@ package fr.nekotv
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import java.time.LocalDate
 
@@ -16,9 +18,14 @@ class MetadataUtilsTest {
 
         // 2. False French (English in description)
         val animeFalseFr = Anime(title = "T2", tag = "Film", episodes = emptyList(), description = "This is an English synopsis")
-        // Should fallback to "machine" translation placeholder
-        assertEquals("Traduction automatique de : This is an English synopsis", SynopsisResolver.resolveOverview(animeFalseFr).text)
-        assertEquals("machine", SynopsisResolver.resolveOverview(animeFalseFr).source)
+        // No translation service: the original text is shown and labelled, never claimed translated.
+        assertEquals("This is an English synopsis", SynopsisResolver.resolveOverview(animeFalseFr).text)
+        assertEquals("original", SynopsisResolver.resolveOverview(animeFalseFr).source)
+        // Text persisted by older versions loses the fake prefix, even when stacked.
+        val legacy = animeFalseFr.copy(description = "Traduction automatique de : Traduction automatique de : The boy and his powers")
+        assertEquals("The boy and his powers", SynopsisResolver.resolveOverview(legacy).text)
+        // "un an" is French, not an English "an".
+        assertEquals("native", SynopsisResolver.resolveOverview(animeFalseFr.copy(description = "Il y a un an, il est parti en Corée.")).source)
 
         // 3. Fallback to descriptions map (merged sources)
         val animeMerged = Anime(
@@ -31,7 +38,7 @@ class MetadataUtilsTest {
 
         // 4. No French available
         val animeEmpty = Anime(title = "T4", tag = "Film", episodes = emptyList(), description = "")
-        assertEquals("Le synopsis n'est pas disponible en français.", SynopsisResolver.resolveOverview(animeEmpty).text)
+        assertEquals("", SynopsisResolver.resolveOverview(animeEmpty).text)
         assertEquals("none", SynopsisResolver.resolveOverview(animeEmpty).source)
     }
 
@@ -64,5 +71,24 @@ class MetadataUtilsTest {
         // Unknown
         val seriesUnknown = Anime(title = "S5", tag = "Série", episodes = emptyList(), firstAired = null)
         assertEquals("Date non communiquée", ReleaseInfoFormatter.formatReleaseInfo(seriesUnknown))
+    }
+
+    @Test fun spanishItalianAndGermanSynopsesAreNotTakenForFrench() {
+        val spanish = "Un joven descubre que su padre es el líder de una banda criminal y decide enfrentarse a los hombres que controlan la ciudad."
+        val italian = "Un giovane scopre che il padre è il capo di una banda criminale e decide di affrontare gli uomini della città."
+        val german = "Ein junger Mann entdeckt, dass sein Vater der Anführer einer Bande ist, und stellt sich den Männern, die die Stadt beherrschen."
+        val french = "Un jeune homme découvre que son père est le chef d'un gang et décide d'affronter les hommes qui contrôlent la ville."
+        for (foreign in listOf(spanish, italian, german)) assertFalse(foreign, SynopsisResolver.isFrench(foreign))
+        assertTrue(SynopsisResolver.isFrench(french))
+        val anime = Anime("Film", "Film", emptyList(), description = spanish)
+        assertNotEquals("un synopsis espagnol n'est jamais affiché comme français", "native", SynopsisResolver.resolveOverview(anime).source)
+    }
+
+    @Test fun catalogueDatesInOtherFormatsAreStillRead() {
+        fun film(date: String) = ReleaseInfoFormatter.formatReleaseInfo(Anime("Film", "Film", emptyList(), firstAired = date))
+        assertEquals("Sortie le 5 novembre 2014", film("2014-11-05T00:00:00Z"))
+        assertEquals("Sortie le 5 novembre 2014", film("05/11/2014"))
+        assertEquals("2014", film("2014"))
+        assertEquals("Date non communiquée", film("bientôt"))
     }
 }

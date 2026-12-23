@@ -37,6 +37,14 @@ class CinemaSpotlightTest {
         assertEquals("2026-10-14", selected.firstAired)
         assertTrue(CinemaSpotlight.select(listOf(metadata), listOf(source.copy(year = 1990))).single().references.isEmpty())
     }
+    @Test fun cinemaSearchRejectsMetadataAndConflictingHomonyms() {
+        val release = Anime("Le Film", "Film", emptyList(), "tmdb:321", provider = "TMDB", tmdbId = 321, year = 2026)
+        val exact = release.copy(id = "https://movix.example/film", title = "Titre original", provider = "Movix")
+        val homonym = release.copy(id = "https://warflix.example/autre-film", provider = "WarFlix", tmdbId = 322)
+        val disabled = release.copy(id = "https://coflix.example/film", provider = "Coflix")
+        val metadata = release.copy(id = "tmdb:321", provider = "TMDB")
+        assertEquals(listOf(exact), cinemaCatalogueMatches(release, listOf(metadata, homonym, disabled, exact)) { it != "Coflix" })
+    }
     @Test fun metadataStaysVisibleWhenPlaybackProvidersAreDisabled() {
         val manager = StreamFlixProviderManager.getInstance()
         val release = Anime("Sortie cinéma", "Film", emptyList(), "https://www.allocine.fr/film/42", provider = "AlloCiné")

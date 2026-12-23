@@ -44,6 +44,15 @@ class TvSamaCastOptions : OptionsProvider {
 internal fun Context.isTelevision(): Boolean =
     (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
 
+/**
+ * Screens that receive content and show the pairing QR: Android TV, but also projectors and
+ * boxes that run the phone UI mode (no leanback flag) — they have no camera to scan with.
+ */
+internal fun Context.isPairingScreen(): Boolean = isTelevision() ||
+    packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
+    !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY) ||
+    resources.configuration.smallestScreenWidthDp >= 600
+
 internal fun castContextOrNull(context: Context): CastContext? =
     if (context.isTelevision()) null else runCatching { CastContext.getSharedInstance(context) }.getOrNull()
 
@@ -62,35 +71,37 @@ fun CastRouteButton(modifier: Modifier = Modifier, onDialogVisibilityChange: (Bo
 
 @Composable
 private fun PairingDialog(context: Context, onDismiss: () -> Unit) {
+    val television = context.isPairingScreen()
     var scanMessage by remember { mutableStateOf("") }
     var payload by remember { mutableStateOf("") }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val paired by RemoteLink.target.collectAsState()
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        try { payload = RemoteLink.start(context) }
+    androidx.compose.runtime.LaunchedEffect(television) {
+        if (television) try { payload = RemoteLink.start(context) }
         catch (e: Exception) { scanMessage = e.message.orEmpty() }
     }
     val scanner = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
-        val raw = result.data?.getStringExtra(com.streamflixreborn.streamflix.activities.tools.QrScannerActivity.EXTRA_QR_VALUE)
+        val raw = result.data?.getStringExtra(PairQrScannerActivity.EXTRA_QR_VALUE)
         if (result.resultCode == android.app.Activity.RESULT_OK && raw != null) scope.launch {
-            try { RemoteLink.pair(context, raw); scanMessage = "Télévision liée : vos recherches et lectures sont envoyées à cet écran." }
+            try { RemoteLink.pair(context, raw); scanMessage = "Télévision liée. Appuyez sur Regarder pour y lancer un titre." }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { scanMessage = "Association impossible : ${e.message}" }
         }
     }
     val qr = remember(payload) { if (payload.isBlank()) null else qrBitmap(payload, 512) }
     AlertDialog(onDismissRequest = onDismiss, containerColor = Color(0xFF111111),
-        title = { Text("Associer la télécommande", color = Color.White) },
+        title = { Text("Associer un téléphone", color = Color.White) },
         text = { Column(Modifier.heightIn(max = 600.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("Scannez ce code avec l’application TvSama sur votre téléphone. Les deux appareils doivent être sur le même Wi‑Fi.", color = Color.LightGray)
-            if (qr != null) AndroidView(factory = { android.widget.ImageView(it).apply { setImageBitmap(qr); contentDescription = "QR code de liaison TvSama" } }, modifier = Modifier.size(340.dp))
-            if (context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) Action("Scanner l’écran avec la caméra") {
-                scanner.launch(android.content.Intent(context, com.streamflixreborn.streamflix.activities.tools.QrScannerActivity::class.java))
+            Text(if (television) "Scannez ce code avec l’appareil photo du téléphone ou avec TvSama (même Wi‑Fi). Une page s’ouvre : touchez « Ouvrir dans TvSama »."
+                else "Le QR code s’affiche sur la télévision : ouvrez TvSama sur la TV, touchez l’éclair en haut à droite, puis scannez-le ici.", color = Color.LightGray)
+            if (television && qr == null && scanMessage.isBlank()) CircularProgressIndicator(color = Accent)
+            if (television && qr != null) AndroidView(factory = { android.widget.ImageView(it).apply { setImageBitmap(qr); contentDescription = "QR code de liaison TvSama" } }, modifier = Modifier.size(340.dp))
+            if (!context.isTelevision() && context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) Action(if (television) "Ou scanner le QR d’une autre TV" else "Scanner le QR de la TV") {
+                scanner.launch(android.content.Intent(context, PairQrScannerActivity::class.java))
             }
             if (scanMessage.isNotBlank()) Text(scanMessage, color = Accent)
             if (paired != null) Action("Délier la télévision ($paired)") { RemoteLink.disconnect(context) }
-            Text("Gardez TvSama ouvert sur l’écran associé.", color = Color.LightGray, fontSize = 12.sp)
         } },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } })
 }

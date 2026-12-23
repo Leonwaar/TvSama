@@ -55,7 +55,7 @@ class PlaybackTransitionTest {
             compose.activity.setContent {
                 if (loading.value) LoadingDialog("Chargement") { loading.value = false }
                 compose.activity.source.value?.let { video ->
-                    TvSamaPlayer(source = video, title = "Test", onProgress = { _, _ -> })
+                    TvSamaPlayer(source = video, title = "Test", onProgress = { _, _, _ -> })
                 }
             }
         }

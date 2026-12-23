@@ -12,7 +12,7 @@ object SearchService {
     // Config as requested (top of file per objective requirement #3)
     const val MAX_RESULTS = 20
     const val SEARCH_TIMEOUT_MS = 2500L   // ~2.5s global timeout
-    const val SEARCH_DEBOUNCE_MS = 250L   // 200–250ms debounce
+    const val SEARCH_DEBOUNCE_MS = StreamFlixProviderManager.SEARCH_DEBOUNCE_MS
     const val SEARCH_MIN_CHARS = 2
     const val SEARCH_MAX_CHARS = 200
 

@@ -40,11 +40,16 @@ suspend fun enrichWithTmdb(anime: Anime): Anime = withContext(Dispatchers.IO) {
             originalLanguage = details.optString("original_language").takeIf { it.matches(Regex("[a-z]{2}")) } ?: anime.originalLanguage,
             poster = anime.poster.ifBlank { image(details.optString("poster_path")) },
             banner = anime.banner.ifBlank { image(details.optString("backdrop_path")) },
-            description = SynopsisResolver.resolveOverview(anime).text.ifBlank { details.optString("overview") },
+            // Keep a French synopsis already known; otherwise TMDb's fr-FR overview (or its
+            // French translation entry); only then the provider's original-language text.
+            description = SynopsisResolver.frenchOverview(anime)
+                ?: details.optString("overview").trim().takeIf { it.isNotBlank() && SynopsisResolver.isFrench(it) }
+                ?: frenchTranslationOverview(details)
+                ?: SynopsisResolver.stripLegacyPrefix(anime.description),
             year = anime.year ?: firstAired?.take(4)?.toIntOrNull(),
             genres = if (anime.genres.isEmpty()) details.optJSONArray("genres")?.orEmptyStrings().orEmpty() else anime.genres,
             imdbId = anime.imdbId ?: (details.optJSONObject("external_ids")?.optString("imdb_id") ?: details.optString("imdb_id")).takeIf { it.startsWith("tt") },
-            firstAired = anime.firstAired ?: firstAired,
+            firstAired = preciseReleaseDate(anime.firstAired, firstAired),
             lastAired = anime.lastAired ?: lastAired,
             endDate = anime.endDate ?: lastAired,
             status = anime.status ?: normalizedStatus(details.optString("status")),
@@ -65,7 +70,7 @@ suspend fun enrichWithTmdb(anime: Anime): Anime = withContext(Dispatchers.IO) {
     }
 }
 
-private fun getJson(path: String, token: String): JSONObject {
+internal fun getJson(path: String, token: String): JSONObject {
     val connection = (URL("https://api.themoviedb.org$path" + if (token.count { it == '.' } < 2) "&api_key=${Uri.encode(token)}" else "").openConnection() as HttpURLConnection).apply {
         connectTimeout = 5000
         readTimeout = 7000
@@ -159,8 +164,7 @@ internal suspend fun cataloguePopularity(query: String): Map<String, Double> = w
 }
 
 internal fun rankCatalogue(items: List<Anime>, query: String, popularity: Map<String, Double> = emptyMap()): List<Anime> {
-    fun fold(value: String): String = java.text.Normalizer.normalize(value.lowercase(), java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}"), "").replace(Regex("[^a-z0-9]+"), " ").trim()
+    fun fold(value: String): String = searchFold(value)
     fun tokens(value: String): List<String> = fold(value).split(' ').filter(String::isNotBlank)
     fun fuzzySim(a: String, b: String): Double {
         if (a.isEmpty() || b.isEmpty()) return 0.0
@@ -181,8 +185,8 @@ internal fun rankCatalogue(items: List<Anime>, query: String, popularity: Map<St
     val wanted = wantedBase.ifBlank { wantedFull }
     val wantedTokens = wanted.split(' ').filter(String::isNotBlank)
     val wantedKey = CatalogIdentity.title(wanted)
-    val queryAliasKeys = TitleAliases.variants(query).map(::fold).toSet() +
-        TitleAliases.variants(wanted).map(::fold).toSet()
+    val queryAliasKeys = (TitleAliases.variants(query) + TitleAliases.variants(wanted))
+        .map(::fold).filter(String::isNotBlank).toSet()
 
     fun titleFields(item: Anime): List<String> = buildList {
         add(item.title)
@@ -193,9 +197,12 @@ internal fun rankCatalogue(items: List<Anime>, query: String, popularity: Map<St
         }
     }.filter(String::isNotBlank).distinct()
 
-    fun popularityOf(item: Anime): Double = titleFields(item).flatMap { value ->
-        listOf(CatalogIdentity.title(value), CatalogIdentity.identityTitle(value))
-    }.mapNotNull { popularity[it] }.maxOrNull() ?: item.popularity
+    fun popularityOf(item: Anime): Double {
+        if (popularity.isEmpty()) return item.popularity
+        return titleFields(item).flatMap { value ->
+            listOf(CatalogIdentity.title(value), CatalogIdentity.identityTitle(value))
+        }.mapNotNull { popularity[it] }.maxOrNull() ?: item.popularity
+    }
 
     fun relevance(item: Anime): Int {
         if (wantedFull.isBlank()) return 0
@@ -207,29 +214,20 @@ internal fun rankCatalogue(items: List<Anime>, query: String, popularity: Map<St
         val exact = foldedTitles.any { it == wanted || it == wantedFull } ||
             (wantedKey.isNotBlank() && wantedKey in titleKeys) ||
             foldedTitles.any { it in queryAliasKeys }
-        val allTitleTokens = foldedTitles.any { value -> wantedTokens.all { it in value.split(' ') } }
-        val starts = foldedTitles.any { it.startsWith(wanted) }
-        val contains = foldedTitles.any { it.contains(wanted) }
-        val fuzzyTitle = wantedTokens.isNotEmpty() && wantedTokens.all { qTok ->
-            foldedTitles.any { title ->
-                title.split(' ').any { tTok ->
-                    tTok == qTok || (qTok.length >= 4 && tTok.length >= 4 && fuzzySim(qTok, tTok) >= 0.78)
-                }
-            }
-        }
-        val genreText = item.genres.joinToString(" ")
-        val allGenreTokens = wantedTokens.isNotEmpty() && wantedTokens.all { it in tokens(genreText) ||
-            tokens(genreText).any { genreToken -> genreToken.startsWith(it) } }
-        val description = fold(item.description)
-        val descriptionMatch = wantedTokens.isNotEmpty() && wantedTokens.all { it in description }
         val baseScore = when {
             exact -> 700
-            allTitleTokens -> 600
-            starts -> 500
-            contains -> 400
-            fuzzyTitle -> 380
-            allGenreTokens -> 300
-            descriptionMatch -> 200
+            foldedTitles.any { value -> wantedTokens.all { it in value.split(' ') } } -> 600
+            foldedTitles.any { it.startsWith(wanted) } -> 500
+            foldedTitles.any { it.contains(wanted) } -> 400
+            wantedTokens.isNotEmpty() && wantedTokens.all { qTok ->
+                foldedTitles.any { title -> title.split(' ').any { tTok ->
+                    tTok == qTok || (qTok.length >= 4 && tTok.length >= 4 && fuzzySim(qTok, tTok) >= 0.78)
+                } }
+            } -> 380
+            wantedTokens.isNotEmpty() && tokens(item.genres.joinToString(" ")).let { genreTokens ->
+                wantedTokens.all { wantedToken -> genreTokens.any { it == wantedToken || it.startsWith(wantedToken) } }
+            } -> 300
+            wantedTokens.isNotEmpty() && fold(item.description).let { description -> wantedTokens.all { it in description } } -> 200
             else -> 0
         }
         val itemYear = CatalogIdentity.effectiveYear(item)
@@ -241,50 +239,87 @@ internal fun rankCatalogue(items: List<Anime>, query: String, popularity: Map<St
         }
         return baseScore + yearBoost
     }
-    return items.sortedWith(compareByDescending<Anime> { relevance(it) }
-        .thenByDescending { popularityOf(it) }
-        .thenByDescending { it.references.map { r -> r.provider }.distinct().size })
+    // Comparator selectors run on every comparison. Relevance performs alias expansion
+    // and fuzzy matching, so calculate it once per card before sorting the catalogue.
+    data class Ranked(val item: Anime, val relevance: Int, val popularity: Double, val providerCount: Int)
+    return items.map { item -> Ranked(item, relevance(item), popularityOf(item), item.references.map { it.provider }.distinct().size) }
+        .sortedWith(compareByDescending<Ranked> { it.relevance }
+            .thenByDescending { it.popularity }
+            .thenByDescending { it.providerCount })
+        .map { it.item }
 }
 
-/** Search-result gate: unrelated popular cards must never be shown for a non-empty query. */
-internal fun isCatalogueMatch(item: Anime, query: String): Boolean {
-    val fold: (String) -> String = { value -> java.text.Normalizer.normalize(value.lowercase(), java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}"), "").replace(Regex("[^a-z0-9]+"), " ").trim() }
-    fun fuzzySim(a: String, b: String): Double {
-        if (a.isEmpty() || b.isEmpty()) return 0.0
-        val d = Array(a.length + 1) { IntArray(b.length + 1) }
-        for (i in 0..a.length) d[i][0] = i
-        for (j in 0..b.length) d[0][j] = j
-        for (i in 1..a.length) for (j in 1..b.length) {
-            val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
-            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
-                d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + cost)
-        }
-        return 1.0 - d[a.length][b.length].toDouble() / maxOf(a.length, b.length)
-    }
-    val rawWanted = fold(query).split(' ').filter(String::isNotBlank)
-    if (rawWanted.isEmpty()) return true
+private val foldMarks = Regex("\\p{M}")
+private val foldSeparators = Regex("[^a-z0-9]+")
+private val folded = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+/** Lower case, no accents, words split by single spaces. Short values (titles) are remembered. */
+internal fun searchFold(value: String): String {
+    if (value.length <= 160) folded[value]?.let { return it }
+    val result = java.text.Normalizer.normalize(value.lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(foldMarks, "").replace(foldSeparators, " ").trim()
+    if (value.length <= 160) { if (folded.size >= 4096) folded.clear(); folded[value] = result }
+    return result
+}
+
+/** What a search gate needs from the query alone: worked out once per query, not once per card. */
+private class CatalogueQuery(val query: String) {
+    val rawWanted = searchFold(query).split(' ').filter(String::isNotBlank)
     val queryYear = CatalogIdentity.titleYear(query)
     val wanted = if (queryYear != null) {
         val withoutYear = rawWanted.filterNot { it == queryYear.toString() }
         if (withoutYear.isEmpty()) rawWanted else withoutYear
     } else rawWanted
     val foldedBaseQuery = wanted.joinToString("")
-    val aliasMatchKeys = (TitleAliases.variants(query) + TitleAliases.variants(wanted.joinToString(" "))).map(fold).toSet()
+    val aliasMatchKeys = (TitleAliases.variants(query) + TitleAliases.variants(wanted.joinToString(" ")))
+        .map(::searchFold).filter(String::isNotBlank).toSet()
+    // A recognised work (Saiki, Demon Slayer, etc.) is a complete title, not a prefix being
+    // typed: "Saiki" must not match "Saikin Yatotta Maid" through a longer word.
+    val recognisedWork = TitleAliases.exactVariants(query).isNotEmpty()
+}
+@Volatile private var lastCatalogueQuery: CatalogueQuery? = null
+
+/** Search-result gate: unrelated popular cards must never be shown for a non-empty query. */
+internal fun isCatalogueMatch(item: Anime, query: String): Boolean {
+    val parts = lastCatalogueQuery?.takeIf { it.query == query } ?: CatalogueQuery(query).also { lastCatalogueQuery = it }
+    val rawWanted = parts.rawWanted
+    if (rawWanted.isEmpty()) return true
+    val queryYear = parts.queryYear
+    val wanted = parts.wanted
+    val foldedBaseQuery = parts.foldedBaseQuery
+    val aliasMatchKeys = parts.aliasMatchKeys
+    val fold = ::searchFold
     val titles = (listOf(item.title) + item.aliases + item.localizedTitles.values +
-        (listOf(item.title) + item.aliases + item.localizedTitles.values).flatMap(TitleAliases::variants)).map(fold)
+        (listOf(item.title) + item.aliases + item.localizedTitles.values).flatMap(TitleAliases::exactVariants))
+        .map(fold).filter(String::isNotBlank)
+    val recognisedWork = parts.recognisedWork
+    fun prefixExtension(qTok: String, tTok: String) = recognisedWork && tTok.length > qTok.length && tTok.startsWith(qTok)
+    fun compactMatch(title: String): Boolean {
+        val compact = title.replace(" ", "")
+        if (!recognisedWork) return compact.contains(foldedBaseQuery)
+        // Joined words ("spider man" ~ "spiderman") must start and end on word boundaries.
+        val boundaries = title.split(' ').filter(String::isNotBlank).runningFold(0) { at, token -> at + token.length }.toSet()
+        var from = compact.indexOf(foldedBaseQuery)
+        while (from >= 0) {
+            if (from in boundaries && from + foldedBaseQuery.length in boundaries) return true
+            from = compact.indexOf(foldedBaseQuery, from + 1)
+        }
+        return false
+    }
     val titleMatch = titles.any { title ->
         val tTokens = title.split(' ').filter(String::isNotBlank)
         wanted.all { it in tTokens } ||
-            title.replace(" ", "").contains(foldedBaseQuery) ||
+            compactMatch(title) ||
             title in aliasMatchKeys ||
-            wanted.all { qTok -> tTokens.any { tTok -> tTok == qTok || (qTok.length >= 4 && tTok.length >= 4 && fuzzySim(qTok, tTok) >= 0.78) } }
+            wanted.all { qTok -> tTokens.any { tTok -> tTok == qTok || (qTok.length >= 4 && tTok.length >= 4 &&
+                !prefixExtension(qTok, tTok) && TitleAliases.similarity(qTok, tTok, atLeast = 0.78) >= 0.78) } }
     }
+    // Mentions in a synopsis must not turn unrelated works into search results for that title.
+    if (recognisedWork && !titleMatch) return false
     val genreTokens = fold(item.genres.joinToString(" ")).split(' ').filter(String::isNotBlank)
     val genreMatch = wanted.all { wantedToken -> genreTokens.any { it == wantedToken || it.startsWith(wantedToken) } }
-    val description = fold(item.description)
-    val textMatch = titleMatch || genreMatch || wanted.all { it in description }
+    // The synopsis is folded only when neither the title nor a genre matched (the costly case is rare).
+    val textMatch = titleMatch || genreMatch || fold(item.description).let { description -> wanted.all { it in description } }
     if (!textMatch) return false
     if (queryYear != null && wanted != rawWanted) {
         val itemYear = CatalogIdentity.effectiveYear(item)
@@ -305,3 +340,12 @@ internal fun selectTmdbResult(anime: Anime, results: JSONArray): JSONObject? {
                 .any { CatalogIdentity.title(candidate.optString(it)) in names }
     }.distinctBy { it.optInt("id") }.singleOrNull()
 }
+
+/** Overview of TMDb's `translations` entry for French, when the fr-FR details have none. */
+internal fun frenchTranslationOverview(details: JSONObject): String? =
+    details.optJSONObject("translations")?.optJSONArray("translations")?.let { array ->
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+            .filter { it.optString("iso_639_1") == "fr" }
+            .sortedByDescending { it.optString("iso_3166_1") == "FR" }
+            .firstNotNullOfOrNull { it.optJSONObject("data")?.optString("overview")?.trim()?.takeIf(String::isNotBlank) }
+    }

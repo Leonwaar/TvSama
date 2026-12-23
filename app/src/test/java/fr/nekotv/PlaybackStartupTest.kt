@@ -17,7 +17,7 @@ import org.robolectric.util.ReflectionHelpers
 class PlaybackStartupTest {
     @Test fun healthMessagesExplainTheProblemWithoutExposingTheRemoteResponse() {
         org.junit.Assert.assertTrue(sourceFailureStatus("HTTP 403 secret-token").contains("Accès refusé"))
-        org.junit.Assert.assertTrue(sourceFailureStatus("captcha required").contains("Accès"))
+        org.junit.Assert.assertTrue(sourceFailureStatus("captcha required").contains("Ouvrir le site"))
         org.junit.Assert.assertTrue(sourceFailureStatus("HTTP 404").contains("actualisez"))
         org.junit.Assert.assertTrue(sourceFailureStatus("HTTP 429").contains("réessayez"))
         org.junit.Assert.assertFalse(sourceFailureStatus("remote stack secret-token").contains("secret-token"))
@@ -73,6 +73,11 @@ class PlaybackStartupTest {
         val secondMirror = movie.copy(url = "https://media.example/mirror.mp4", latencyMs = 2)
         org.junit.Assert.assertEquals(2, manager.rankSources(listOf(firstMirror, secondMirror, anotherSite))
             .take(2).map { it.provider }.distinct().size)
+        val wrongVersion = movie.copy(provider = "Torrentio", language = "VOSTFR", url = "magnet:?xt=urn:btih:example")
+        org.junit.Assert.assertEquals(listOf(movie), manager.rankSources(listOf(wrongVersion, movie), "VF"))
+        val torrent4k = movie.copy(provider = "Torrentio", url = "magnet:?xt=urn:btih:4k", quality = "4K", seeders = 50)
+        val torrent1080 = torrent4k.copy(url = "magnet:?xt=urn:btih:1080", quality = "1080p")
+        org.junit.Assert.assertEquals(torrent1080, manager.rankSources(listOf(torrent4k, torrent1080), "VF").first())
         manager.confirmProgramPlayback(movie, 120_000)
         org.junit.Assert.assertTrue(manager.sourceHealth()[clip.provider].orEmpty().startsWith("✓"))
     }

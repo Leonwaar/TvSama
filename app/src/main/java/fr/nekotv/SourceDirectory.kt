@@ -22,7 +22,39 @@ data class DirectorySource(val name: String, val slug: String, val url: String, 
 object SourceDirectory {
     @Volatile var lastReport: String = "Annuaire pas encore interrogé"
         private set
+    /**
+     * OùStreamer's addresses as its own pages showed them on 22 December 2026, when its API stopped
+     * answering apps (403). Used only while the directory refuses and nothing newer is known; each
+     * address is still checked against the real catalogue before replacing anything.
+     */
+    internal val SNAPSHOT = listOf(
+        DirectorySource("Animeko", "animeko", "https://k2.animeko.ws/", "active"),
+        DirectorySource("Animeo", "animeo", "https://animeovf.fr/", "active"),
+        DirectorySource("Animesite", "animesite", "https://animesite.fr/", "active"),
+        DirectorySource("AnimeUltime", "animeultime", "https://www.anime-ultime.net/index-0-1", "active"),
+        DirectorySource("Coflix", "coflix", "https://coflix.domains/", "active"),
+        DirectorySource("French Stream", "french-stream.one", "https://w16.french-manga.net/", "active"),
+        DirectorySource("Movix", "movix", "https://movix.ninja/", "active"),
+        DirectorySource("PapaduStream", "papadustream", "https://papadustreami.quest/", "active"),
+        DirectorySource("VoirDrama", "voir-drama", "https://voirdrama.to/", "active"),
+        DirectorySource("Purstream", "purstream", "https://purstream.now/", "active"),
+        DirectorySource("VoirAnime", "voiranime", "https://voiranime.cx/", "active"),
+        DirectorySource("VostFree", "vostfree", "https://ipv4.vostfree.ws/", "active"),
+        DirectorySource("Wiflix / Flemmix", "wiflix", "https://www.neufneuf.space/", "active"),
+    )
+    internal fun fallbackEntries(previous: List<DirectorySource>) = previous.ifEmpty { SNAPSHOT }
+
+    /** After a refusal (403, or 429 from the host's rate limiter) OùStreamer is left alone for a while. */
+    @Volatile private var primaryRetryAfter = 0L
+    internal const val PRIMARY_BACKOFF_MS = 6 * 60 * 60 * 1000L
+    internal fun primaryRefused(code: Int, now: Long = System.currentTimeMillis()) {
+        if (code == 403 || code == 429) primaryRetryAfter = now + PRIMARY_BACKOFF_MS
+    }
+    internal fun primaryResting(now: Long = System.currentTimeMillis()) = now < primaryRetryAfter
+    internal fun resetPrimaryBackoff() { primaryRetryAfter = 0L }
+
     suspend fun loadFrench(): List<DirectorySource> = withContext(Dispatchers.IO) {
+        check(!primaryResting()) { "OùStreamer refuse les requêtes pour le moment · nouvel essai dans quelques heures" }
         fun fetch(page: Int): JSONObject = JSONObject(fetchPublic("https://app.oustreamer.com/api/sites?per_page=100&page=$page", "application/json")).also {
             check(it.optBoolean("success")) { "Réponse de l’annuaire invalide" }
         }
@@ -72,6 +104,10 @@ object SourceDirectory {
 
     private fun fetchPublic(address: String, accept: String): String = client.newCall(Request.Builder().url(address)
         .header("Accept", accept).build()).execute().use { response ->
+        // OùStreamer now answers 403 to anything but its own web pages: say so instead of "down",
+        // and stop asking for a while so the host's rate limiter never blocks the user's address.
+        if (address.contains("oustreamer")) primaryRefused(response.code)
+        check(response.code != 403 || !address.contains("oustreamer")) { "OùStreamer réserve désormais son annuaire à son propre site" }
         check(response.isSuccessful) { "Annuaire indisponible (HTTP ${response.code})" }
         val body = response.body ?: error("Réponse vide de l’annuaire")
         val input = body.source()

@@ -4,12 +4,20 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class SavedPlayback(val anime: Anime, val episodeId: String, val episodeTitle: String, val position: Long, val duration: Long, val season: Int = 0, val number: Int = 0, val updatedAt: Long = 0)
+/** [creditsAt]: where the end credits start (ms, from IntroDB), 0 when unknown. */
+data class SavedPlayback(val anime: Anime, val episodeId: String, val episodeTitle: String, val position: Long, val duration: Long, val season: Int = 0, val number: Int = 0, val updatedAt: Long = 0,
+    val creditsAt: Long = 0)
 
 class LibraryStore(context: Context) {
     private val prefs = context.getSharedPreferences("tvsama_library", 0)
     @Volatile private var historySnapshot: Pair<String, List<SavedPlayback>>? = null
     fun searchMatches(): List<Anime> = readArray("search_matches").mapNotNull { runCatching { decodeAnime(it) }.getOrNull() }
+    fun cachedSearchMatches(query: String): List<Anime> {
+        val key = CatalogIdentity.title(query)
+        if (key.length < 2) return emptyList()
+        return readArray("search_matches").filter { it.optString("query") == key }
+            .mapNotNull { runCatching { decodeAnime(it) }.getOrNull() }
+    }
     fun rememberSearchMatches(query: String, matches: List<Anime>) {
         val key = CatalogIdentity.title(query)
         if (key.length < 2 || matches.isEmpty()) return
@@ -91,7 +99,7 @@ class LibraryStore(context: Context) {
                 val entry = array.getJSONObject(index)
                 SavedPlayback(decodeAnime(entry.getJSONObject("anime"), loadSavedEpisodes = false),
                     entry.optString("episode"), entry.optString("episodeTitle"), entry.optLong("position"),
-                    entry.optLong("duration"), entry.optInt("season"), entry.optInt("number"), entry.optLong("updatedAt"))
+                    entry.optLong("duration"), entry.optInt("season"), entry.optInt("number"), entry.optLong("updatedAt"), entry.optLong("creditsAt"))
             }.getOrNull() }
         }.getOrDefault(emptyList())
         if (name == "history") historySnapshot = raw to result
@@ -106,7 +114,7 @@ class LibraryStore(context: Context) {
     fun fraction(anime: Anime, episode: Episode): Float = playback(anime, episode)?.let {
         if (finished(it)) 1f else (it.position.toFloat() / it.duration.coerceAtLeast(1)).coerceIn(0f, 1f)
     } ?: 0f
-    fun finished(entry: SavedPlayback) = entry.duration > 0 && entry.duration - entry.position <= 30_000
+    fun finished(entry: SavedPlayback) = Completion.finished(entry.position, entry.duration, entry.anime.tag == "Film", entry.creditsAt)
     fun resumeEpisode(anime: Anime): Episode? {
         val last = history().firstOrNull { sameFavorite(it.anime, anime) } ?: return anime.firstEpisode()
         return resumeEpisode(withEpisodes(anime), last)
@@ -202,24 +210,24 @@ class LibraryStore(context: Context) {
             saveArray("searches", emptyList())
         }
     }
-    fun saveAsync(anime: Anime, episode: Episode?, position: Long, duration: Long): java.util.concurrent.Future<*>? {
+    fun saveAsync(anime: Anime, episode: Episode?, position: Long, duration: Long, creditsAt: Long = 0): java.util.concurrent.Future<*>? {
         if (position < 1000 || duration <= 0) return null
         val requestedAt = System.currentTimeMillis()
         return writes.submit {
             try { synchronized(favoritesLock) {
                 if (requestedAt <= prefs.getLong("history_cleared_at", 0) ||
                     requestedAt <= (hiddenResumeTimes()[key(anime)] ?: 0)) return@submit
-                save(anime, episode, position, duration)
+                save(anime, episode, position, duration, creditsAt)
             } }
             catch (e: Exception) { android.util.Log.e("TvSamaLibrary", "Progression non enregistrée : ${e.javaClass.simpleName}") }
         }
     }
-    fun save(anime: Anime, episode: Episode?, position: Long, duration: Long) = synchronized(favoritesLock) {
+    fun save(anime: Anime, episode: Episode?, position: Long, duration: Long, creditsAt: Long = 0) = synchronized(favoritesLock) {
         if (position < 1000 || duration <= 0) return@synchronized
         val catalogue = encodeAnime(anime).getJSONArray("episodes").toString()
         val catalogueKey = "episodes|${key(anime)}"
         if (prefs.getString(catalogueKey, null) != catalogue) prefs.edit().putString(catalogueKey, catalogue).apply()
-        val entry = SavedPlayback(anime, episode?.id.orEmpty(), if (anime.tag == "Film") "Film" else episode?.title.orEmpty(), position.coerceAtMost(duration), duration, if (anime.tag == "Film") 0 else episode?.seasonNumber ?: 0, if (anime.tag == "Film") 0 else episode?.number ?: 0, maxOf(System.currentTimeMillis(), (hiddenResumeTimes()[key(anime)] ?: 0) + 1))
+        val entry = SavedPlayback(anime, episode?.id.orEmpty(), if (anime.tag == "Film") "Film" else episode?.title.orEmpty(), position.coerceAtMost(duration), duration, if (anime.tag == "Film") 0 else episode?.seasonNumber ?: 0, if (anime.tag == "Film") 0 else episode?.number ?: 0, maxOf(System.currentTimeMillis(), (hiddenResumeTimes()[key(anime)] ?: 0) + 1), creditsAt.coerceAtLeast(0))
         recordCompletion(entry)
         prefs.edit().putStringSet("hidden_resume", prefs.getStringSet("hidden_resume", emptySet()).orEmpty() - key(anime)).apply()
         val entries = (listOf(entry) + history().filterNot { sameFavorite(it.anime, anime) && (anime.tag == "Film" || it.episodeId == entry.episodeId || (it.season == entry.season && it.number == entry.number)) }).take(1000)
@@ -286,6 +294,7 @@ class LibraryStore(context: Context) {
     }
     fun language(): String = when (prefs.getString("language", "VF")) {
         "VOSTFR" -> "VOSTFR"
+        "VO" -> "VOSTFR"
         else -> "VF"
     }
     fun setLanguage(value: String) { if (value in listOf("VF", "VOSTFR")) prefs.edit().putString("language", value).apply() }
@@ -299,7 +308,7 @@ class LibraryStore(context: Context) {
     private fun saveArray(key: String, items: List<JSONObject>) { prefs.edit().putString(key, JSONArray(items).toString()).apply() }
     private fun encodePlayback(entry: SavedPlayback): JSONObject = JSONObject().put("anime", encodeAnime(entry.anime.copy(episodes = emptyList())))
         .put("episode", entry.episodeId).put("episodeTitle", entry.episodeTitle).put("position", entry.position)
-        .put("duration", entry.duration).put("season", entry.season).put("number", entry.number).put("updatedAt", entry.updatedAt)
+        .put("duration", entry.duration).put("season", entry.season).put("number", entry.number).put("updatedAt", entry.updatedAt).put("creditsAt", entry.creditsAt)
     private fun encodeAnime(a: Anime): JSONObject = JSONObject().put("title", a.title).put("tag", a.tag).put("id", a.id)
         .put("isLive", a.isLive).put("tmdbId", a.tmdbId).put("originalLanguage", a.originalLanguage)
         .put("popularity", a.popularity).put("rating", a.rating).put("voteCount", a.voteCount).put("firstAired", a.firstAired)
@@ -307,7 +316,8 @@ class LibraryStore(context: Context) {
         .put("status", a.status).put("endDate", a.endDate).put("overviewSource", a.overviewSource)
         .put("episodes", JSONArray().apply { a.episodes.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("season", it.seasonNumber).put("number", it.number).put("language", it.language)) } })
         .put("genres", JSONArray(a.genres)).put("aliases", JSONArray(a.aliases)).put("imdbId", a.imdbId).put("references", JSONArray().apply {
-            a.references.forEach { put(JSONObject().put("provider", it.provider).put("id", it.id).put("tag", it.tag)) }
+            a.references.forEach { put(JSONObject().put("provider", it.provider).put("id", it.id).put("tag", it.tag)
+                .put("seasonHint", it.seasonHint)) }
         }).put("localizedTitles", JSONObject().apply {
             // Build it explicitly: some Android API levels reject JSONObject(Map) when
             // the map comes from Kotlin's immutable Map implementation.
@@ -316,7 +326,8 @@ class LibraryStore(context: Context) {
     private fun decodeAnime(o: JSONObject, loadSavedEpisodes: Boolean = true): Anime {
         val refs = o.optJSONArray("references")?.let { array -> (0 until array.length()).map { index ->
             val ref = array.getJSONObject(index)
-            MediaReference(ref.optString("provider"), ref.optString("id"), ref.optString("tag"))
+            MediaReference(ref.optString("provider"), ref.optString("id"), ref.optString("tag"),
+                ref.optInt("seasonHint").takeIf { it > 0 })
         } } ?: emptyList()
         val genres = o.optJSONArray("genres")?.let { array -> (0 until array.length()).map { array.getString(it) } } ?: emptyList()
         return Anime(title = o.getString("title"), tag = o.optString("tag"), isLive = o.optBoolean("isLive"), episodes = (o.optJSONArray("episodes")?.takeIf { it.length() > 0 } ?: if (!loadSavedEpisodes) null else runCatching {

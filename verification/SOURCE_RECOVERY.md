@@ -28,7 +28,7 @@ dans cet environnement ; l’utilisateur a confirmé ne pas disposer d’apparei
 ./gradlew :app:testDebugUnitTest --tests fr.nekotv.PopularTitlesNetworkTest --tests fr.nekotv.SourceNetworkAuditTest.allFrenchSources -PnetworkAudit=true --offline
 ```
 
-L’audit détaillé est dans `../SOURCE_AUDIT.md` et les observations par adaptateur
+L’audit détaillé est dans `SOURCE_AUDIT.md` et les observations par adaptateur
 dans `source-audit.jsonl`. Les tests réseau sont facultatifs pour la suite locale,
 car une défaillance distante doit rester un échec visible lors de l’audit explicite.
 

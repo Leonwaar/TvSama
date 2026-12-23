@@ -116,6 +116,9 @@ internal suspend fun resolveLiveWebPlayer(context: Context, url: String, referer
                         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                             if (BuildConfig.DEBUG) android.util.Log.d("TvSamaLive", "Web error ${request.url.host}: ${error.errorCode} ${error.description}")
                         }
+                        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: android.webkit.WebResourceResponse) {
+                            if (BuildConfig.DEBUG) android.util.Log.d("TvSamaLive", "HTTP ${errorResponse.statusCode} ${request.url.host}${request.url.path?.take(60)}")
+                        }
                         override fun onPageFinished(view: WebView, page: String) {
                             if (BuildConfig.DEBUG) android.util.Log.d("TvSamaLive", "Page loaded ${Uri.parse(page).host}")
                             view.evaluateJavascript("""(function(){document.querySelectorAll('video').forEach(function(v){v.muted=true;v.play().catch(function(){});});var p=document.querySelector('.vjs-big-play-button,.jw-icon-display,.dplayer-play-icon');if(p)p.click();})();""", null)

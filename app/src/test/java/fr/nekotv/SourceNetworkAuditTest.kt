@@ -21,6 +21,21 @@ import java.net.URL
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class SourceNetworkAuditTest {
+    @Test fun movixCurrentApiPublishesLinks() = runBlocking {
+        assumeTrue(System.getProperty("tvsama.networkAudit") == "true")
+        val application = com.streamflixreborn.streamflix.StreamFlixApp()
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod<Void>(application, "attach",
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Context::class.java, RuntimeEnvironment.getApplication()))
+        com.streamflixreborn.streamflix.StreamFlixApp::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, application)
+        UserPreferences.setup(RuntimeEnvironment.getApplication())
+        for ((id, title) in listOf("27205" to "Inception", "693134" to "Dune: Part Two")) {
+            val type = Video.Type.Movie(id, title, "", "", null)
+            val links = MovixProvider.getServers(id, type)
+            org.junit.Assert.assertTrue("Aucun lecteur Movix pour $title", links.isNotEmpty())
+            org.junit.Assert.assertTrue(links.all { it.src.startsWith("https://") })
+        }
+    }
+
     @Test fun frembedPublicCatalogAndPlayerReference() = runBlocking {
         assumeTrue(System.getProperty("tvsama.networkAudit") == "true")
         val application = com.streamflixreborn.streamflix.StreamFlixApp()
@@ -29,7 +44,7 @@ class SourceNetworkAuditTest {
         com.streamflixreborn.streamflix.StreamFlixApp::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, application)
         UserPreferences.setup(RuntimeEnvironment.getApplication())
         val provider = FrembedProvider
-        val report = File("../FREMBED_AUDIT.md")
+        val report = File("../verification/FREMBED_AUDIT.md")
         report.writeText("# Frembed — ${java.time.Instant.now()}\n\nAppels API et URL du lecteur public ; décodage Android à vérifier séparément.\n")
         val home = provider.getHome().flatMap { it.list }
         org.junit.Assert.assertTrue("Catalogue Frembed vide", home.isNotEmpty())
@@ -80,7 +95,7 @@ class SourceNetworkAuditTest {
             org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Context::class.java, RuntimeEnvironment.getApplication()))
         com.streamflixreborn.streamflix.StreamFlixApp::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, application)
         UserPreferences.setup(RuntimeEnvironment.getApplication())
-        val report = File("../LIVE_NATIVE_AUDIT.md")
+        val report = File("../verification/LIVE_NATIVE_AUDIT.md")
         report.writeText("# Direct TV français — ${java.time.Instant.now()}\n\nContrôle du flux HLS et de son segment, sans décodage Android.\n")
         val events = FrenchLiveTv.events(force = true)
         val event = events.firstOrNull { it.title.contains("Arte", true) } ?: events.first()
@@ -100,7 +115,7 @@ class SourceNetworkAuditTest {
         UserPreferences.setup(RuntimeEnvironment.getApplication())
         val previousKey = UserPreferences.tmdbApiKey
         UserPreferences.tmdbApiKey = ""
-        val report = File("../MOVIX_AUDIT.md")
+        val report = File("../verification/MOVIX_AUDIT.md")
         report.writeText("# Movix sans clé personnelle — ${java.time.Instant.now()}\n\nMétadonnées publiques TMDB, API de lecteurs Movix. Aucun décodage Android dans cet essai.\n")
         try {
             val movies = MovixProvider.getMovies(1)
@@ -133,7 +148,7 @@ class SourceNetworkAuditTest {
             org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Context::class.java, RuntimeEnvironment.getApplication()))
         com.streamflixreborn.streamflix.StreamFlixApp::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, application)
         UserPreferences.setup(RuntimeEnvironment.getApplication())
-        val report = File("../SEASONS_AUDIT.md")
+        val report = File("../verification/SEASONS_AUDIT.md")
         report.writeText("# Saisons — ${java.time.Instant.now()}\n\nAppels réels aux adaptateurs, sans décodage vidéo.\n")
         for (provider in listOf(AnimeSamaProvider, AnimesSamaProvider, VoirAnimeProvider)) {
             val results = provider.search("Tokyo Revengers").filterIsInstance<TvShow>()
@@ -200,7 +215,7 @@ class SourceNetworkAuditTest {
             check(header.size == 12 && String(header, 4, 4, Charsets.US_ASCII) == "ftyp") { "En-tête MP4 absent (${connection.contentType})" }
             "HTTP ${connection.responseCode} ${connection.contentType}"
         } finally { connection.disconnect() }
-        File("../ANIME_ULTIME_AUDIT.md").writeText("# Anime-Ultime — ${java.time.Instant.now()}\n\nCatalogue : ${catalogue.size} fiches. Recherche Great Mazinger : OK.\n56 épisodes vérifiés ; épisode 1 : ${servers.size} lecteur(s), $result.\nAccès média vérifié, sans décodage vidéo matériel.\n")
+        File("../verification/ANIME_ULTIME_AUDIT.md").writeText("# Anime-Ultime — ${java.time.Instant.now()}\n\nCatalogue : ${catalogue.size} fiches. Recherche Great Mazinger : OK.\n56 épisodes vérifiés ; épisode 1 : ${servers.size} lecteur(s), $result.\nAccès média vérifié, sans décodage vidéo matériel.\n")
     }
 
     @Test fun classroomFrenchPlayback() = runBlocking {
@@ -221,7 +236,7 @@ class SourceNetworkAuditTest {
         val servers = provider.getServers(ep.id, type)
         val vf = servers.filter { it.name.startsWith("VF ·") }
         org.junit.Assert.assertTrue(vf.isNotEmpty())
-        val report = File("../CLASSROOM_AUDIT.md")
+        val report = File("../verification/CLASSROOM_AUDIT.md")
         report.writeText("# Classroom VF — ${java.time.Instant.now()}\n\nRecherche : ${search.size} fiches ; ${show.seasons.size} saisons ; ${vf.size} serveurs VF.\n")
         for (server in vf) {
             val result = try {
@@ -258,7 +273,7 @@ class SourceNetworkAuditTest {
     }
     @Test fun liveAndIntro() = runBlocking {
         assumeTrue(System.getProperty("tvsama.networkAudit") == "true")
-        val report = File("../LIVE_AUDIT.md")
+        val report = File("../verification/LIVE_AUDIT.md")
         val events = VolkaMaxProvider.events()
         report.writeText("# Contrôle directs et IntroDB — ${java.time.Instant.now()}\n\n${events.size} programmes, ${events.count { it.isLive }} actifs.\n")
         val event = events.firstOrNull { it.isLive }
@@ -279,7 +294,7 @@ class SourceNetworkAuditTest {
             org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Context::class.java, RuntimeEnvironment.getApplication()))
         com.streamflixreborn.streamflix.StreamFlixApp::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, application)
         UserPreferences.setup(RuntimeEnvironment.getApplication())
-        val report = File("../SOURCE_AUDIT.md")
+        val report = File("../verification/SOURCE_AUDIT.md")
         report.writeText("# Audit des sources — ${java.time.Instant.now()}\n\nAppels réels aux adaptateurs dans une JVM Android simulée. Signature média et, pour HLS, segment vérifiés. Aucun décodage vidéo ni essai matériel. Un échantillon par source.\n\n| Source | Catalogue | Recherche | Fiche / épisodes | Extraction / média |\n|---|---|---|---|---|\n")
         val manager = StreamFlixProviderManager.getInstance()
         val directoryResult = runCatching { manager.refreshDirectory() }

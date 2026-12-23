@@ -3,6 +3,7 @@ package fr.nekotv
 
 import android.app.Activity
 import android.content.Intent
+import android.util.Log
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
@@ -11,6 +12,7 @@ import android.view.WindowInsets
 import android.content.pm.ActivityInfo
 import android.speech.RecognizerIntent
 import android.widget.Toast
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -23,8 +25,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -42,11 +48,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -66,15 +76,25 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.lifecycleScope
+import fr.nekotv.crashLog
+
+internal fun episodePositionChanged(before: Episode?, after: Episode?): Boolean =
+    (before?.seasonNumber to before?.number) != (after?.seasonNumber to after?.number)
 
 class MainActivity : FragmentActivity() {
     var lastInteraction by mutableLongStateOf(android.os.SystemClock.uptimeMillis())
         private set
     var wakePausedScreen: (() -> Boolean)? = null
+    /** Set by the player: takes a remote key that no on-screen control owns. */
+    var afterPlayerTouch: (() -> Unit)? = null
+    var playerKeyRoute: ((android.view.KeyEvent) -> Boolean)? = null
     private fun recordInteraction() { lastInteraction = android.os.SystemClock.uptimeMillis() }
     fun notifyPlayerInteraction(): Boolean { recordInteraction(); return wakePausedScreen?.invoke() == true }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -82,7 +102,11 @@ class MainActivity : FragmentActivity() {
             recordInteraction()
             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && wakePausedScreen?.invoke() == true) return true
         }
-        return super.dispatchTouchEvent(event)
+        return super.dispatchTouchEvent(event).also {
+            // The click has been handled: the player now leaves touch mode so a keyboard's next
+            // Space / OK is not swallowed.
+            if (event.actionMasked == android.view.MotionEvent.ACTION_UP) window.decorView.post { afterPlayerTouch?.invoke() }
+        }
     }
     override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {
         recordInteraction()
@@ -91,6 +115,7 @@ class MainActivity : FragmentActivity() {
     }
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.action == android.view.KeyEvent.ACTION_DOWN && notifyPlayerInteraction()) return true
+        if (playerKeyRoute?.invoke(event) == true) return true
         return super.dispatchKeyEvent(event)
     }
     var inPictureInPicture by mutableStateOf(false)
@@ -101,9 +126,13 @@ class MainActivity : FragmentActivity() {
         inPictureInPicture = isInPictureInPictureMode
     }
 
+    private var pipParamsSent = false
     var pictureInPictureEligible = false
         set(value) {
+            // Set after every player recomposition: only a change reaches the system (a binder call).
+            if (field == value && pipParamsSent) return
             field = value
+            pipParamsSent = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
                 runCatching { setPictureInPictureParams(android.app.PictureInPictureParams.Builder()
                     .setAspectRatio(android.util.Rational(16, 9)).setAutoEnterEnabled(value).build()) }
@@ -113,6 +142,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.streamflixreborn.streamflix.utils.SourceWebSession.attach(this)
+        fr.nekotv.torrent.TorrentTrackVerdicts.attach(this)
         RemoteLink.restore(this)
         handlePairing(intent)
         setContent { SamaTheme { TvSamaApp() } }
@@ -172,10 +202,10 @@ internal fun setPlayerFullscreen(activity: Activity?, fullscreen: Boolean) {
             View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         } else 0
     }
-    if (!activity.isTelevision()) activity.requestedOrientation = if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    if (!activity.isTelevision()) activity.requestedOrientation = if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 }
 
-internal enum class Page(val label: String) { HOME("Accueil"), SEARCH("Recherche"), FAVORITES("Ma liste"), HISTORY("Reprendre"), DOWNLOADS("Téléchargements"), SOURCES("Sources"), TV("TV"), LIVE("Direct"), SETTINGS("Réglages"), REMOTE("Télécommande"), DETAIL("Fiche"), PLAYER("Lecture") }
+internal enum class Page(val label: String) { HOME("Accueil"), MIX("Mixer"), SEARCH("Recherche"), FAVORITES("Ma liste"), HISTORY("Reprendre"), DOWNLOADS("Téléchargements"), SOURCES("Sources"), TV("TV"), LIVE("Direct"), SETTINGS("Réglages"), REMOTE("Télécommande"), DETAIL("Fiche"), PLAYER("Lecture") }
 internal fun startupPage(value: String?) = when (value) {
     "Reprendre" -> Page.HISTORY
     "Ma liste" -> Page.FAVORITES
@@ -190,18 +220,57 @@ private fun TvSamaApp() {
     val manager = remember { StreamFlixProviderManager.getInstance() }
     val cinema = remember { CinemaSpotlight(context) }
     val cinemaReleases = remember { CinemaReleasesManager(context) }
-    var featured by remember { mutableStateOf(cinema.cached(manager)) }
-    var cinemaRows by remember { mutableStateOf(cinemaReleases.cached()) }
+    var featured by remember { mutableStateOf<List<Anime>>(emptyList()) }
+    var cinemaRows by remember { mutableStateOf<List<CinemaRow>>(emptyList()) }
     var showCinemaGrid by rememberSaveable { mutableStateOf(false) }
     val library = remember { LibraryStore(context) }
+    // Themed rows (rotating each launch), the mixer and the viewer's local taste profile.
+    val tasteStore = remember { TasteProfile(context) }
+    var taste by remember { mutableStateOf(Taste.EMPTY) }
+    val themedCatalog = remember { ThemedCatalog(context) }
+    var themeRows by remember { mutableStateOf<List<ThemedCatalog.Row>>(emptyList()) }
+    var themeGridRow by remember { mutableStateOf<ThemedCatalog.Row?>(null) }
+    var forYouRow by remember { mutableStateOf<ThemedCatalog.Row?>(null) }
+    // First-air years of series the sites list without one (shown under the poster, like films).
+    val seriesYears = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    fun withYear(anime: Anime): Anime = if (SeriesYears.needs(anime)) seriesYears[CatalogIdentity.title(anime.title)]?.let { anime.copy(year = it) } ?: anime else anime
+    var forYouPending by remember { mutableStateOf(true) }
+    var themeRowsFailed by remember { mutableStateOf(false) }
+    fun noteTaste(anime: Anime, signal: TasteProfile.Signal) {
+        Thread { runCatching { tasteStore.record(anime, signal) } }.start()
+    }
+    LaunchedEffect(Unit) {
+        taste = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { tasteStore.snapshot() }.getOrDefault(Taste.EMPTY) }
+        if (themedCatalog.available) {
+            // "Rien que pour vous" loads beside the themed rows, from what was watched, listed and downloaded.
+            launch {
+                val profile = taste
+                forYouRow = runCatching {
+                    ForYouCatalog(context).row(library.history(), library.favorites(), tasteStore.events(), profile)
+                }.getOrNull()
+                forYouPending = false
+            }
+            themeRows = runCatching { themedCatalog.rows(taste) }.getOrDefault(emptyList())
+        } else forYouPending = false
+        if (themeRows.isEmpty()) themeRowsFailed = true
+    }
     val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf(if ((context as? Activity)?.intent?.getBooleanExtra("open_live", false) == true) Page.LIVE
         else startupPage(context.getSharedPreferences("tvsama_settings", 0).getString("startup", null))) }
     var returnPage by remember { mutableStateOf(Page.HOME) }
+    // Titles opened from a title (similar titles): Back returns to the previous title, then the list.
+    val detailHistory = remember { androidx.compose.runtime.mutableStateListOf<Pair<Anime, String?>>() }
     var showWatched by rememberSaveable { mutableStateOf(false) }
+    // Backdrops found for the Reprendre cards (a poster cut to 16:9 hides titles and faces).
+    val resumeBackdrops = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("Tous") }
     var language by rememberSaveable { mutableStateOf(library.language()) }
+    // Version the user asked for, and the season where it was missing, after an automatic switch.
+    var switchedFrom by remember { mutableStateOf<VersionSwitch?>(null) }
+    // Réglages decide the version each new title starts with; a choice made on a detail page
+    // (or an automatic switch to the other version) only applies to that title.
+    var preferredLanguage by rememberSaveable { mutableStateOf(library.language()) }
     var catalog by remember { mutableStateOf<List<Anime>>(emptyList()) }
     var catalogKey by remember { mutableStateOf("Tous|") }
     var loadedCatalogKey by remember { mutableStateOf("") }
@@ -211,44 +280,60 @@ private fun TvSamaApp() {
     val resumeRowState = rememberLazyListState()
     val catalogueFocus = remember { FocusRequester() }
     var lastHomeFocus by remember { mutableStateOf<String?>(null) }
+    var lastMixFocus by remember { mutableStateOf<String?>(null) }
     var lastSearchFocus by remember { mutableStateOf<String?>(null) }
     fun cardKey(anime: Anime) = "${anime.provider}|${anime.tag}|${anime.id}|${anime.tmdbId ?: ""}|${anime.imdbId ?: ""}|${CatalogIdentity.effectiveYear(anime) ?: ""}"
     // A card whose every source is disabled offers no playable stream: it is not displayed.
     fun hasEnabledSource(anime: Anime) = anime.provider.isBlank() || manager.isProviderEnabled(anime.provider) ||
         anime.references.any { manager.isProviderEnabled(it.provider) }
     fun playableCards(cards: List<Anime>) = cards.filter(::hasEnabledSource)
-    fun playableHistory(cards: List<SavedPlayback>) = cards.filter { hasEnabledSource(it.anime) }
+    fun playableHistory(cards: List<SavedPlayback>) = cards.filter { !isOfflineCopy(it.anime) && hasEnabledSource(it.anime) }
+    // Each card only observes whether it is the one focus returns to: reading the last focused key
+    // directly made every visible poster recompose on each press of the remote. The modifier is kept
+    // between frames so an unchanged poster skips recomposition.
+    @Composable
     fun cardModifier(anime: Anime): Modifier {
-        val key = cardKey(anime)
-        val previous = if (page == Page.HOME) lastHomeFocus else lastSearchFocus
-        return (if (key == previous) Modifier.focusRequester(catalogueFocus) else Modifier)
-            .onFocusChanged { if (it.isFocused) {
-                if (page == Page.HOME) lastHomeFocus = key else if (page == Page.SEARCH) lastSearchFocus = key
-            } }
+        val key = remember(anime) { cardKey(anime) }
+        val returnsHere by remember(key) {
+            derivedStateOf { key == when (page) { Page.HOME -> lastHomeFocus; Page.MIX -> lastMixFocus; else -> lastSearchFocus } }
+        }
+        return remember(key, returnsHere) {
+            (if (returnsHere) Modifier.focusRequester(catalogueFocus) else Modifier)
+                .onFocusChanged { if (it.isFocused) {
+                    when (page) { Page.HOME -> lastHomeFocus = key; Page.MIX -> lastMixFocus = key; Page.SEARCH -> lastSearchFocus = key; else -> {} }
+                } }
+        }
     }
     val catalogUpdates = remember { kotlinx.coroutines.sync.Mutex() }
-    suspend fun appendCatalogue(incoming: List<Anime>) = catalogUpdates.withLock {
+    suspend fun appendCatalogue(incoming: List<Anime>, expectedKey: String) = catalogUpdates.withLock {
+        if (catalogKey != expectedKey) return@withLock
         val existing = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { catalog }
         val updated = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { CatalogIdentity.appendStable(existing, incoming) }
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { catalog = updated }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { if (catalogKey == expectedKey) catalog = updated }
     }
     var catalogLoading by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf("") }
+    val recentCatalogues = remember { LinkedHashMap<String, List<Anime>>() }
     var generation by remember { mutableIntStateOf(0) }
     var cinemaError by remember { mutableStateOf("") }
     var cinemaRevision by remember { mutableIntStateOf(0) }
     var lastCinemaRequest by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     LaunchedEffect(generation, cinemaRevision, page == Page.HOME) {
         if (page != Page.HOME) return@LaunchedEffect
-        featured = cinema.cached(manager)
-        val cachedRows = cinemaReleases.cached()
+        // Decode persisted cinema cards off the first UI frame. Catalogue loading can
+        // start in parallel, and each cache is still read only once per revision.
+        val (cachedFeatured, cachedRows) = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            cinema.cached(manager) to cinemaReleases.cached()
+        }
+        featured = cachedFeatured
         if (cachedRows.any { it.films.isNotEmpty() }) cinemaRows = cachedRows
         val request = generation to cinemaRevision
-        if (cinemaRows.all { it.films.isEmpty() } || !cinemaReleases.isFresh() || lastCinemaRequest != request) {
+        if (cachedRows.any { it.films.isNotEmpty() } && catalogLoading) snapshotFlow { catalogLoading }.first { !it }
+        if (cinemaRows.all { it.films.isEmpty() } || !cinemaReleases.isFresh() || lastCinemaRequest != null && lastCinemaRequest != request) {
             runCatching { cinemaReleases.load() }
                 .onSuccess { rows -> if (rows.any { it.films.isNotEmpty() }) cinemaRows = rows }
         }
-        if (featured.isEmpty() || cinema.needsRefresh() || lastCinemaRequest != request) {
+        if (featured.isEmpty() || cinema.needsRefresh() || lastCinemaRequest != null && lastCinemaRequest != request) {
             cinemaError = ""
             try { cinema.refresh(manager) { featured = it }; lastCinemaRequest = request }
             catch (e: CancellationException) { throw e }
@@ -258,6 +343,7 @@ private fun TvSamaApp() {
         }
     }
     var catalogPage by remember { mutableIntStateOf(1) }
+    var browseRoundHadNewCards by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var pagingError by remember { mutableStateOf(false) }
@@ -276,11 +362,12 @@ private fun TvSamaApp() {
     val failedVideos = remember(selected?.id, episode?.id, language) { mutableSetOf<String>() }
     var retryUsed by remember(selected?.id, episode?.id, language) { mutableStateOf(false) }
     var prefetchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var serverPrefetchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var favorites by remember { mutableStateOf(playableCards(library.favorites())) }
-    var history by remember { mutableStateOf(playableHistory(library.continuing())) }
-    var historyBackup by remember { mutableStateOf(library.hasHistoryBackup()) }
-    var recommendationHistory by remember { mutableStateOf(library.history()) }
+    // Library JSON (favourites, history with episode lists, saved searches) is decoded off the
+    // main thread: on a projector with a long history this used to delay the first frame.
+    var favorites by remember { mutableStateOf<List<Anime>>(emptyList()) }
+    var history by remember { mutableStateOf<List<SavedPlayback>>(emptyList()) }
+    var historyBackup by remember { mutableStateOf(false) }
+    var recommendationHistory by remember { mutableStateOf<List<SavedPlayback>>(emptyList()) }
     var autoplay by remember { mutableStateOf(library.autoplay()) }
     var subtitlesEnabled by remember { mutableStateOf(context.getSharedPreferences("tvsama_settings", 0).getBoolean("subtitles", true)) }
     DisposableEffect(context) {
@@ -293,7 +380,21 @@ private fun TvSamaApp() {
     }
     var currentQuality by remember { mutableStateOf("Détection…") }
     var isFullscreen by remember { mutableStateOf(false) }
+    var offlineSegments by remember { mutableStateOf<EpisodeSegments?>(null) }
+    var offlineItems by remember { mutableStateOf(emptyList<fr.nekotv.downloads.DownloadItem>()) }
+    var offlineIndex by remember { mutableIntStateOf(0) }
+    // Phones play in landscape full screen, like any video app: the source strip and the
+    // portrait layout left the controls cramped or hidden.
+    LaunchedEffect(page) {
+        if (page == Page.PLAYER && !isFullscreen && !context.isPairingScreen()) {
+            isFullscreen = true; setPlayerFullscreen(context as? Activity, true)
+        }
+    }
     var playerControlsVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(page == Page.PLAYER, selected?.id) {
+        val watched = selected
+        if (page == Page.PLAYER && watched != null && watched.tag != "Flux personnel") noteTaste(watched, TasteProfile.Signal.WATCH)
+    }
     val hostActivity = context as? Activity
     val inPip = (hostActivity as? MainActivity)?.inPictureInPicture == true
     var providerNames by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -305,9 +406,43 @@ private fun TvSamaApp() {
     var resolveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var resolveRevision by remember { mutableIntStateOf(0) }
     var pageJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var searchMatches by remember { mutableStateOf(playableCards(library.searchMatches())) }
-    var recentSearches by remember { mutableStateOf(library.searches()) }
+    var searchMatches by remember { mutableStateOf<List<Anime>>(emptyList()) }
+    var recentSearches by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            OfflineDownloads.markInterrupted(context)
+            delay(20_000) // after the home catalogue settles
+            OfflineDownloads.resumePending(context)
+            runCatching { OfflineDownloads.pruneLegacyStreamingBytes(context) }
+            OfflineDownloads.reclaimOrphans(context)
+        }
+        val loaded = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            arrayOf(playableCards(library.favorites()), playableHistory(library.continuing()), library.hasHistoryBackup(),
+                library.history(), playableCards(library.searchMatches()), library.searches())
+        }
+        @Suppress("UNCHECKED_CAST") run {
+            // Keep anything the user changed during the first frames.
+            if (favorites.isEmpty()) favorites = loaded[0] as List<Anime>
+            if (history.isEmpty()) history = loaded[1] as List<SavedPlayback>
+            historyBackup = historyBackup || loaded[2] as Boolean
+            if (recommendationHistory.isEmpty()) recommendationHistory = loaded[3] as List<SavedPlayback>
+            if (searchMatches.isEmpty()) searchMatches = loaded[4] as List<Anime>
+            if (recentSearches.isEmpty()) recentSearches = loaded[5] as List<String>
+        }
+    }
     var discoveryCards by remember { mutableStateOf<List<Anime>>(emptyList()) }
+    val discoveryCache = remember { HomeDiscoveryCache(context) }
+    // Posters are composed by windows of 24 as the viewer scrolls, not the whole feed at once.
+    var discoveryLimit by remember { mutableIntStateOf(homeFirstWindow(LowResourceDevice.isLowResource(context))) }
+    LaunchedEffect(Unit) {
+        // Last session's feed is on screen at once; the providers refresh it in the background.
+        if (discoveryCards.isEmpty()) {
+            val saved = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                playableCards(discoveryCache.load()).filterNot { it.isAnimeTitle() || !SuggestionGate.allows(TitleFacts.apply(context, it), taste) }
+            }
+            if (discoveryCards.isEmpty() && saved.isNotEmpty()) discoveryCards = saved
+        }
+    }
     val discoveryCatalogue by rememberUpdatedState(catalog.takeIf { catalogKey == "$category|$query" }.orEmpty() to (catalogLoading || loadingMore))
     LaunchedEffect(page == Page.HOME, category, query, recommendationHistory, favorites, recentSearches, searchMatches) {
         if (page != Page.HOME || query.isNotBlank()) return@LaunchedEffect
@@ -317,6 +452,9 @@ private fun TvSamaApp() {
         }
         snapshotFlow { discoveryCatalogue }.collectLatest { (incoming, loading) ->
             if (incoming.isEmpty() && loading) return@collectLatest
+            // A feed is already shown (cache or earlier round): do not reshuffle it on every
+            // provider partial; merge once, when the round is complete.
+            if (loading && discoveryCards.isNotEmpty()) return@collectLatest
             // Only update if we have new content or if we previously had content that should persist
             val previous = discoveryCards
             if (previous.isNotEmpty() && incoming.isEmpty()) {
@@ -325,8 +463,19 @@ private fun TvSamaApp() {
             }
             discoveryCards = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 try {
-                    val ranked = Recommendations.rank(incoming, recommendationHistory, favorites, recentSearches, searchMatches)
-                    Recommendations.displayed(incoming, ranked, previous, loading)
+                    // No anime among the suggestions, unless the Animation category was chosen; no TV
+                    // broadcasts (talk shows, wrestling, soaps) nor regional catalogues never asked for.
+                    // The sites publish neither language nor genre: TMDb's, kept on the device, stand in.
+                    if (!loading) withTimeoutOrNull(if (previous.isEmpty()) 2_500 else 6_000) { TitleFacts.fill(context, incoming.take(160), limit = 60) }
+                    val known = incoming.map { TitleFacts.apply(context, it) }
+                    val suggested = (if (category == "Animation") known else known.filterNot { it.isAnimeTitle() })
+                        .filter { SuggestionGate.allows(it, taste) }
+                    val allowed = suggested.map(::cardKey).toSet()
+                    val ranked = Recommendations.rank(suggested, recommendationHistory, favorites, recentSearches, searchMatches, taste = taste)
+                    Recommendations.displayed(suggested, ranked, previous.filter { (category == "Animation" || !it.isAnimeTitle()) &&
+                        (cardKey(it) in allowed || SuggestionGate.allows(TitleFacts.apply(context, it), taste)) }, loading).also { feed ->
+                        if (!loading && feed.isNotEmpty()) discoveryCache.save(feed)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -336,9 +485,23 @@ private fun TvSamaApp() {
             }
         }
     }
+    // Without a TMDb key the themed rows come from the sites' own catalogue, once it has settled.
+    LaunchedEffect(discoveryCards.size >= 40, catalogLoading || loadingMore) {
+        if (themedCatalog.available || discoveryCards.size < 40 || catalogLoading || loadingMore) return@LaunchedEffect
+        if (themeRows.count { it.theme != null } >= ThemedCatalog.HOME_THEMES) return@LaunchedEffect
+        val cards = discoveryCards
+        themeRows = withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { themedCatalog.localRows(cards, taste) }.getOrDefault(emptyList()) }
+    }
     LaunchedEffect(page) {
-        val key = if (page == Page.HOME) lastHomeFocus else if (page == Page.SEARCH) lastSearchFocus else null
-        val cards = if (page == Page.HOME && query.isBlank()) discoveryCards else catalog
+        val key = when (page) { Page.HOME -> lastHomeFocus; Page.SEARCH -> lastSearchFocus; Page.MIX -> lastMixFocus; else -> null }
+        // Home rows, an opened theme and the mixer keep their titles: the opened poster gets the focus back.
+        val cards = when {
+            page == Page.MIX -> MixMemory.state.items
+            page == Page.HOME && query.isBlank() -> discoveryCards + themeRows.flatMap { it.items } + (themeGridRow?.all.orEmpty()) +
+                (if (showCinemaGrid) cinemaRows.flatMap { it.films } else emptyList()) +
+                (themeGridRow?.let { ScrollMemory.peekGrid(it.title)?.fetched }.orEmpty())
+            else -> catalog
+        }
         if (context.isTelevision() && key != null && cards.any { cardKey(it) == key }) {
             withFrameNanos { }
             runCatching { catalogueFocus.requestFocus() }
@@ -379,15 +542,23 @@ private fun TvSamaApp() {
     }
     fun loadMore() {
         if (loadingMore || catalogLoading || !hasMore) return
+        val key = catalogKey
         loadingMore = true; pagingError = false
         pageJob = scope.launch {
             try {
                 val next = manager.searchAllProviders(query, category, catalogPage + 1)
-                val filtered = if (query.isNotBlank()) next.filter { isCatalogueMatch(it, query) } else next
+                val filtered = if (query.isNotBlank()) withContext(kotlinx.coroutines.Dispatchers.Default) { next.filter { isCatalogueMatch(it, query) } } else next
                 val previousSize = catalog.size
-                appendCatalogue(filtered)
+                appendCatalogue(filtered, key)
+                if (catalogKey != key) return@launch
                 catalogPage++
-                hasMore = catalog.size > previousSize
+                val added = catalog.size > previousSize
+                if (query.isBlank()) {
+                    browseRoundHadNewCards = browseRoundHadNewCards || added
+                    val groups = manager.browseFirstRoundPages(category)
+                    hasMore = groups > 0 && (catalogPage % groups != 0 || browseRoundHadNewCards)
+                    if (groups > 0 && catalogPage % groups == 0) browseRoundHadNewCards = false
+                } else hasMore = added
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { pagingError = true; catalogError = "Impossible de charger la suite. Réessayez." }
             finally { loadingMore = false }
@@ -423,14 +594,24 @@ private fun TvSamaApp() {
             } finally { providerRevision++ }
         }
     }, playback = name == "Direct", onPlay = if (sourceAccessRetry != null && selected != null) { verified ->
-        resolveRevision++; resolveJob?.cancel(); serverPrefetchJob?.cancel()
+        resolveRevision++; resolveJob?.cancel()
         launching = false; streamLoading = false; playerError = ""; detailError = ""
         sources = listOf(verified); source = verified
         selected?.let { manager.rememberSources(it, episode, language, sources) }
         sourceAccessRetry = null; providerRevision++; page = Page.PLAYER
     } else null) }
     LaunchedEffect(Unit) {
-        refreshSources()
+        // IMDb ratings: the weekly index is rebuilt long after start-up, when the home has settled.
+        delay(90_000)
+        if (page != Page.PLAYER) ImdbRatings.refreshIfStale(context)
+    }
+    LaunchedEffect(Unit) {
+        // Keep the catalogue responsive: the full provider sweep clears its caches.
+        delay(1_500)
+        if (catalogLoading) snapshotFlow { catalogLoading }.first { !it }
+        try { manager.refreshDirectory(force = false); providerRevision++ }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
         while (true) {
             delay(30 * 60 * 1000L)
             val visible = (hostActivity as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.currentState
@@ -446,10 +627,9 @@ private fun TvSamaApp() {
     fun navigate(destination: Page) {
         if (launching) return
         detailJob?.cancel(); resolveJob?.cancel(); pageJob?.cancel()
-        serverPrefetchJob?.cancel(); serverPrefetchJob = null
         resolveRevision++
         detailLoading = false; streamLoading = false; loadingMore = false
-        showCinemaGrid = false
+        showCinemaGrid = false; themeGridRow = null; ScrollMemory.closeGrid()
         if (destination == Page.HOME) { query = ""; category = "Tous" }
         if (destination == Page.FAVORITES) showWatched = false
         page = destination; favorites = playableCards(library.favorites()); history = playableHistory(library.continuing())
@@ -457,8 +637,43 @@ private fun TvSamaApp() {
     fun leavePlayer() {
         resolveRevision++; resolveJob?.cancel(); launching = false; streamLoading = false
         isFullscreen = false; setPlayerFullscreen(hostActivity, false)
-        page = if (selected?.tag == "Direct") returnPage else Page.DETAIL
+        // A saved file has no online page to go back to.
+        page = if (selected?.tag == "Direct" || selected?.let(::isOfflineCopy) == true) returnPage else Page.DETAIL
         history = playableHistory(library.continuing())
+    }
+
+    /** Saves the skip timecodes and external subtitles with the download. */
+    fun keepExtrasOffline(anime: Anime, target: Episode?, listed: VideoSource, title: String) {
+        val saved = OfflineDownloads.downloadableSource(listed) ?: return
+        val movie = anime.tag == "Film"
+        val season = if (movie) 0 else target?.introSeason ?: target?.seasonNumber ?: 0
+        val number = if (movie) 0 else target?.introNumber ?: target?.number ?: 0
+        val lookup = anime.imdbId?.takeIf { it.startsWith("tt") }?.let { OfflineLookup(it, season, number, movie) }
+        OfflineExtras.keep(context, OfflineDownloads.downloadId(anime.id, title, saved), anime.title, saved, lookup)
+    }
+
+    /** Plays a saved file; [items] are the saved episodes of the title, for previous/next. */
+    fun playDownloaded(items: List<fr.nekotv.downloads.DownloadItem>, index: Int) {
+        val item = items.getOrNull(index) ?: return
+        val job = item.job
+        val uri = item.download?.request?.uri?.toString()
+            ?: job.localPath?.let { Uri.fromFile(java.io.File(it)).toString() } ?: return
+        val groups = fr.nekotv.downloads.DownloadGroups
+        offlineItems = items; offlineIndex = index
+        selected = Anime(groups.showTitle(job), job.type, emptyList(), job.contentId, provider = "Téléchargement")
+        episode = groups.episodeOf(job)?.let { (season, number) ->
+            Episode(groups.episodeLabel(job), "", emptyList(), job.id, number, season) }
+        playerError = ""; offlineSegments = null
+        source = VideoSource("Hors ligne", uri, job.language, job.quality,
+            if (item.download == null) "Torrent hors ligne" else "Téléchargement",
+            subtitles = OfflineExtras.subtitles(context, job.id), mimeType = item.download?.request?.mimeType)
+        sources = listOf(source!!)
+        returnPage = Page.DOWNLOADS
+        page = Page.PLAYER
+        scope.launch {
+            val found = OfflineExtras.segments(context, job.id)
+            if (offlineItems.getOrNull(offlineIndex)?.job?.id == job.id) offlineSegments = found
+        }
     }
 
     /** Start IntroDB as early as the IMDb id is known, not when playback has already begun. */
@@ -483,18 +698,42 @@ private fun TvSamaApp() {
         page = Page.PLAYER
     }
 
+    lateinit var resolveFromDetails: (Boolean, Episode?) -> Unit
     fun openDetails(anime: Anime, requestedEpisode: String? = null) {
+        if (selected?.let { cardKey(it) } != cardKey(anime)) { language = preferredLanguage; switchedFrom = null }
         if (anime.tag == "Flux personnel") {
             selected = anime; episode = null; source = VideoSource(anime.title, anime.id, "VF", "Auto", "Personnel")
             sources = listOf(source!!); preferredSource = null; page = Page.PLAYER; return
         }
-        detailJob?.cancel(); resolveJob?.cancel(); serverPrefetchJob?.cancel(); serverPrefetchJob = null
+        detailJob?.cancel(); resolveJob?.cancel()
         resolveRevision++
-        if (page != Page.DETAIL && page != Page.PLAYER) returnPage = page
-        selected = anime; episode = null; sources = emptyList(); source = null; detailError = ""; playerError = ""
+        noteTaste(anime, TasteProfile.Signal.CLICK)
+        if (page != Page.DETAIL && page != Page.PLAYER) { returnPage = page; detailHistory.clear() }
+        val initialEpisode = anime.episodes.firstOrNull { it.id == requestedEpisode }
+            ?: library.resumeEpisode(anime)
+            ?: if (anime.tag == "Série") Episode("Épisode 1", "", emptyList(), "s1e1", 1, 1, "", "UNKNOWN") else null
+        selected = if (anime.tag == "Série" && anime.episodes.isEmpty() && initialEpisode != null)
+            anime.copy(episodes = listOf(initialEpisode)) else anime
+        episode = initialEpisode; sources = emptyList(); source = null; detailError = ""; playerError = ""
         preferredSource = null
         page = Page.DETAIL; detailLoading = true; streamLoading = false
-        if (anime.provider == "AlloCiné") { detailLoading = false; return }
+        if (anime.provider == "TMDB" && anime.tag == "Série") {
+            // A series from a themed row: open the catalogue card that has the real episodes.
+            detailJob = scope.launch {
+                val found = runCatching { manager.findCinemaMovie(anime) }.getOrDefault(anime)
+                if (page != Page.DETAIL || selected?.id != anime.id) return@launch
+                if (found.provider == "TMDB") { detailLoading = false; detailError = "Cette série n'est disponible sur aucune source pour le moment." }
+                else openDetails(found.copy(poster = found.poster.ifBlank { anime.poster }))
+            }
+            return
+        }
+        if (anime.provider == "AlloCiné" || anime.provider == "TMDB") {
+            // Release feeds publish metadata, not media references. Resolve the matching
+            // catalogue film in the normal source flow instead of leaving this card idle.
+            detailLoading = false
+            resolveFromDetails(false, episode)
+            return
+        }
         detailJob = scope.launch {
             try {
                 val loaded = manager.loadDetails(anime, onPartial = { partial ->
@@ -503,36 +742,27 @@ private fun TvSamaApp() {
                             val current = episode
                             selected = partial
                             episode = partial.episodes.firstOrNull { it.id == current?.id }
+                                ?: current?.let { chosen -> partial.episodes.firstOrNull { it.seasonNumber == chosen.seasonNumber && it.number == chosen.number } }
                                 ?: partial.episodes.firstOrNull { it.id == requestedEpisode }
                                 ?: library.resumeEpisode(partial)
                             warmIntro(partial, episode)
                             detailLoading = false
-                            if (serverPrefetchJob == null) {
-                                val selectedEpisode = episode
-                                serverPrefetchJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    delay(350); manager.prefetchServers(partial, selectedEpisode)
-                                }
-                            }
                         }
                     }
                 })
                 if (page == Page.DETAIL) {
-                    val previousReferences = selected?.references.orEmpty().size
+                    val beforeDetails = selected
                     val current = episode
                     selected = loaded
                     episode = loaded.episodes.firstOrNull { it.id == current?.id }
+                        ?: current?.let { chosen -> loaded.episodes.firstOrNull { it.seasonNumber == chosen.seasonNumber && it.number == chosen.number } }
                         ?: loaded.episodes.firstOrNull { it.id == requestedEpisode }
                         ?: library.resumeEpisode(loaded)
                     warmIntro(loaded, episode)
-                    if (loaded.references.size > previousReferences) {
-                        serverPrefetchJob?.cancel()
-                        val selectedEpisode = episode
-                        serverPrefetchJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            delay(350); manager.prefetchServers(loaded, selectedEpisode)
-                        }
-                    }
+                    if (beforeDetails != null && episodePositionChanged(current, episode)) resolveFromDetails(true, episode)
                 } else if (page == Page.PLAYER && selected?.id == anime.id) {
                     val additional = additionalProviderReferences(selected!!, loaded)
+                        .filterNot { ref -> sources.any { it.provider == ref.provider } }
                     selected = loaded
                     val playingEpisode = episode
                     if (additional.isNotEmpty() && playingEpisode != null) {
@@ -542,7 +772,7 @@ private fun TvSamaApp() {
                                 onPartial = { partial -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                     if (page == Page.PLAYER && selected?.id == anime.id && episode == playingEpisode)
                                         sources = (sources + partial).distinctBy { it.url }
-                                } })
+                                } }, limitedToReferences = true)
                             if (page == Page.PLAYER && selected?.id == anime.id && episode == playingEpisode) {
                                 sources = (sources + extra).distinctBy { it.url }
                                 manager.rememberSources(loaded, playingEpisode, language, sources)
@@ -552,12 +782,29 @@ private fun TvSamaApp() {
                 }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { detailError = "Impossible de charger cette fiche. ${e.message.orEmpty()}"
+            } catch (_: Error) {
+                // Native/WebView failure: keep the basic anime info already on screen.
             } finally { detailLoading = false }
+
+                // Si la série n'a aucun épisode (tous les providers en panne), on en crée
+                // un par défaut S1E1 afin que l'EpisodePicker s'affiche et que le bouton
+                // « Regarder » puisse toujours déclencher une résolution Torrentio.
+                val current = selected
+                if (current != null && current.tag == "Série" && current.episodes.isEmpty()) {
+                    selected = current.copy(episodes = listOf(
+                        Episode("Épisode 1", "", emptyList(), "s1e1", 1, 1, "", "UNKNOWN")))
+                    if (episode == null) episode = selected?.episodes?.first()
+                }
         }
+        resolveFromDetails(false, episode)
     }
 
-    fun resolve(play: Boolean, refresh: Boolean = false, target: Episode? = episode, chosenLanguage: String = language) {
+    fun resolve(play: Boolean, refresh: Boolean = false, target: Episode? = episode,
+        chosenLanguage: String = versionForEpisode(language, switchedFrom, target?.seasonNumber, retry = refresh && !play),
+        allowAlternate: Boolean = true) {
         val anime = selected ?: return
+        language = chosenLanguage
+        Log.d("TvSama", "resolve() pour ${anime.title} tag=${anime.tag} play=$play target=$target")
         // Warm IntroDB while the source is negotiated, so the skip button is ready on the
         // first frames instead of waiting for a network round-trip during playback.
         warmIntro(anime, target)
@@ -567,16 +814,36 @@ private fun TvSamaApp() {
         // stay consistent); the ranked list remains the fallback.
         val preferred = preferredSource?.takeIf { it.language == chosenLanguage && it.provider != "Personnel" }
         prefetchJob?.cancel()
-        serverPrefetchJob?.cancel(); serverPrefetchJob = null
         failedVideos.clear(); retryUsed = false
-        resolveJob?.cancel(); streamLoading = true; launching = play; sources = emptyList(); detailError = ""; playerError = ""
+        resolveJob?.cancel(); streamLoading = true; launching = play
+        if (play || !refresh) sources = emptyList()
+        detailError = ""; playerError = ""
+        fun updateSourceList(found: List<VideoSource>, complete: Boolean = false) {
+            if (play) {
+                sources = found
+                return
+            }
+            fun key(item: VideoSource) = listOf(item.provider, item.url, item.fileIndex, item.language)
+            val incoming = found.associateBy(::key).toMutableMap()
+            sources = sources.mapNotNull { existing -> incoming.remove(key(existing)) ?: existing.takeUnless { complete } } + incoming.values
+        }
         resolveJob = scope.launch {
             try {
                 var started = false
                 var playbackAnime = anime
                 var playbackTarget = target
-                val resolved = withTimeoutOrNull(45_000) {
-                    if (anime.provider == "AlloCiné") {
+                var latestPartial = emptyList<VideoSource>()
+                var fallbackLaunch: kotlinx.coroutines.Job? = null
+                fun startBest(found: List<VideoSource>) {
+                    if (started) return
+                    val first = choosePlaybackSource(found, preferred, chosenLanguage) ?: return
+                    fallbackLaunch?.cancel()
+                    launching = false
+                    started = true; episode = playbackTarget; source = first; preferredSource = first
+                    currentQuality = "Détection…"; page = Page.PLAYER
+                }
+                val resolved = withTimeoutOrNull(60_000) {
+                    if (anime.provider == "AlloCiné" || anime.provider == "TMDB") {
                         playbackAnime = manager.findCinemaMovie(anime)
                         if (revision != resolveRevision) return@withTimeoutOrNull emptyList()
                         selected = playbackAnime; playbackTarget = playbackAnime.firstEpisode()
@@ -585,44 +852,66 @@ private fun TvSamaApp() {
                     val receiveSources: suspend (List<VideoSource>) -> Unit = { partial ->
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                             if (revision != resolveRevision || partial.isEmpty()) return@withContext
-                            sources = partial
+                            latestPartial = partial
+                            updateSourceList(partial)
                             if (play && !started) {
                                 val first = choosePlaybackSource(partial, preferred, chosenLanguage) ?: return@withContext
-                                launching = false
-                                started = true; episode = playbackTarget; source = first; preferredSource = first
-                                currentQuality = "Détection…"; page = Page.PLAYER
+                                if (preferred != null || first.quality.contains("1080") || first.quality.contains("720")) startBest(partial)
+                                else if (fallbackLaunch == null) fallbackLaunch = launch {
+                                    delay(2_500)
+                                    startBest(latestPartial)
+                                }
                             }
                         }
                     }
                     var found = manager.resolveSources(playbackAnime, playbackTarget, chosenLanguage, refresh, receiveSources)
-                    if (found.isEmpty() && !started) {
-                        // Detail loading may discover other sites after the user presses Play.
-                        if (source == null) detailJob?.join()
+                    if (!started) {
+                        // Detail loading may discover other sites after source resolution begins.
                         val enriched = selected
                         val additional = enriched?.let { additionalProviderReferences(playbackAnime, it) }.orEmpty()
+                            .filterNot { ref -> found.any { it.provider == ref.provider } }
                         if (enriched != null && additional.isNotEmpty()) {
                             playbackAnime = enriched
-                            found = manager.resolveSources(enriched.copy(references = additional), playbackTarget,
-                                chosenLanguage, refresh = true, onPartial = receiveSources)
+                            val earlier = found
+                            val extra = manager.resolveSources(enriched.copy(references = additional), playbackTarget,
+                                chosenLanguage, refresh = true, onPartial = { receiveSources(earlier + it) },
+                                limitedToReferences = true)
+                            found = earlier + extra
                         }
+                        if (enriched != null && found.isNotEmpty())
+                            manager.rememberSources(enriched, playbackTarget, chosenLanguage, found)
                     }
                     found
                 }
-                if (resolved != null) sources = resolved
+                updateSourceList(resolved ?: latestPartial, complete = true)
+                if (sources.isEmpty() && allowAlternate && revision == resolveRevision && anime.tag != "Direct" &&
+                    PlaybackPrefs.alternateVersion(context)) {
+                    // Many anime (Saiki S1/S2…) only exist subtitled, some films only dubbed. Offer the
+                    // other version for this title; Réglages keep deciding the next titles. One hop only.
+                    val other = otherVersion(chosenLanguage)
+                    switchedFrom = VersionSwitch(chosenLanguage, playbackTarget?.seasonNumber)
+                    language = other
+                    resolve(play, false, target, other, allowAlternate = false)
+                    detailError = "Pas de $chosenLanguage trouvée pour cet épisode : version $other proposée."
+                    return@launch
+                }
                 if (sources.isEmpty()) {
                     detailError = "Aucun serveur disponible en $chosenLanguage. Actualisez les sources ou choisissez un autre épisode."
                 }
                 else if (play && !started) {
-                    choosePlaybackSource(sources, preferred, chosenLanguage)?.let { first ->
-                        episode = playbackTarget; source = first; preferredSource = first
-                        currentQuality = "Détection…"; page = Page.PLAYER
-                    }
+                    startBest(sources)
                 }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { detailError = "La source ne répond pas. ${e.message.orEmpty()}"
+            } catch (e: Error) {
+                // Native failures (WebView renderer, libtorrent linkage, OOM-adjacent) must
+                // not take down the whole activity during source resolution.
+                crashLog("ResolveSources", "Error native lors de la résolution : ${e.message}", e)
+                detailError = "La recherche de source a échoué (erreur système). Réessayez ou choisissez une autre source."
             } finally { if (revision == resolveRevision) { streamLoading = false; launching = false } }
         }
     }
+    resolveFromDetails = { refresh, target -> resolve(false, refresh, target) }
 
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { query = it; page = Page.SEARCH }
@@ -635,55 +924,43 @@ private fun TvSamaApp() {
     }
     val pairedHost by RemoteLink.target.collectAsState()
     var receivedPlayback by remember { mutableStateOf(false) }
-    var receivedQuery by remember { mutableStateOf<String?>(null) }
     var remoteError by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         // Health checks are explicitly requested from Sources, not on every startup.
-        runCatching { RemoteLink.start(context) }
+        if (context.isPairingScreen()) runCatching { RemoteLink.start(context) }
         for (command in RemoteLink.commands) {
             if (launching) continue
             try { when (command.action) {
                 "key" -> remoteKeyCode(command.query)?.let { code ->
-                    if (command.query == "home") { if (page == Page.PLAYER) leavePlayer(); navigate(Page.HOME) }
+                    // The phone only stops playback: it never drives the TV's navigation.
+                    if (command.query == "back") { if (page == Page.PLAYER) leavePlayer() }
                     else if (command.query.startsWith("volume_")) {
                         val audio = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
                         audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
                             if (command.query == "volume_up") android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER,
                             android.media.AudioManager.FLAG_SHOW_UI)
-                    } else {
-                        hostActivity?.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
-                        hostActivity?.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
                     }
-                }
-                "search" -> {
-                    if (page != Page.PLAYER) navigate(Page.SEARCH)
-                    receivedQuery = command.query
-                    query = command.query; category = command.category
                 }
                 "toggle", "seek", "seek_by", "sleep" -> if (page == Page.PLAYER) { RemoteLink.playerCommands.trySend(command); Unit } else Unit
-                "previous", "next", "episode" -> {
+                "previous", "next" -> {
                     val entries = selected?.episodes.orEmpty().distinctBy { it.seasonNumber to it.number }
                     val index = entries.indexOfFirst { it.id == episode?.id }
-                    val target = if (command.action == "episode") entries.firstOrNull { it.id == command.episode?.id }
-                        else entries.getOrNull(index + if (command.action == "next") 1 else -1)
+                    val target = entries.getOrNull(index + if (command.action == "next") 1 else -1)
                     target?.let { resolve(true, target = it) }
                 }
-                "preload" -> {
-                    val media = command.anime
-                    if (media != null && page == Page.PLAYER && media.id == selected?.id) {
-                        manager.rememberSources(media, command.episode, command.language, command.sources)
-                        scope.launch {
-                            try { command.sources.firstOrNull()?.let { PlaybackCache.prefetch(context, it) } }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { }
-                        }
-                    }
+                // Torrent/offline sources cannot travel over the LAN: the TV resolves the title itself.
+                "open" -> command.anime?.let { media ->
+                    if (page == Page.PLAYER) leavePlayer()
+                    detailJob?.cancel(); resolveJob?.cancel()
+                    selected = media; episode = command.episode; language = command.language; switchedFrom = null
+                    sources = emptyList(); detailError = ""; page = Page.DETAIL
+                    resolve(true, target = command.episode ?: media.firstEpisode())
                 }
                 "play" -> {
                     detailJob?.cancel(); resolveJob?.cancel()
                     receivedPlayback = true
                     selected = command.anime; episode = command.episode
-                    language = command.language
+                    language = command.language; switchedFrom = null
                     command.anime?.let { manager.rememberSources(it, command.episode, command.language, command.sources) }
                     sources = command.sources; source = sources.firstOrNull()
                     playerError = ""; page = Page.PLAYER
@@ -706,12 +983,13 @@ private fun TvSamaApp() {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    LaunchedEffect(pairedHost) {
+    // Playback state only matters on the remote page; elsewhere a slow history merge is enough.
+    LaunchedEffect(pairedHost, page == Page.REMOTE) {
         if (pairedHost != null) while (true) {
             try { RemoteLink.sync(context); history = playableHistory(library.continuing()) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { }
-            delay(3000)
+            delay(if (page == Page.REMOTE) 2_000 else 60_000)
         }
     }
     LaunchedEffect(page, query, catalogLoading, catalog) {
@@ -721,29 +999,31 @@ private fun TvSamaApp() {
             })
         }
     }
-    LaunchedEffect(query, category, pairedHost) {
-        if (pairedHost != null && query.isNotBlank() && query != receivedQuery) {
-            delay(700)
-            try { RemoteLink.send(context, RemoteCommand(action = "search", query = query, category = category)) }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { remoteError = "Recherche non envoyée : vérifiez que la télévision est ouverte sur le même Wi-Fi." }
+    // Paired phone: only launching travels to the TV, and the user picks where to watch.
+    var castTarget by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(page) { if (page != Page.PLAYER) { receivedPlayback = false; castTarget = null } }
+    LaunchedEffect(castTarget) {
+        if (castTarget != "tv" || page != Page.PLAYER || source == null) return@LaunchedEffect
+        val media = selected ?: return@LaunchedEffect
+        val castable = (listOf(source!!) + sources.filter { it.url != source!!.url })
+            .filter { Uri.parse(it.url).scheme in listOf("http", "https") }
+        try {
+            RemoteLink.send(context, if (castable.isNotEmpty())
+                RemoteCommand(action = "play", anime = media, episode = episode, sources = castable, language = language)
+                else RemoteCommand(action = "open", anime = media, episode = episode, language = language))
+            page = Page.REMOTE
+            Toast.makeText(context, "Lecture lancée sur la télévision", Toast.LENGTH_SHORT).show()
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            castTarget = null
+            page = if (media.tag == "Direct") returnPage else Page.DETAIL
+            remoteError = "Lecture non envoyée : vérifiez que TvSama est ouvert sur la télévision (même Wi-Fi)."
         }
     }
-    LaunchedEffect(page, source, pairedHost) {
-        if (page != Page.PLAYER) receivedPlayback = false
-        if (page == Page.PLAYER && source != null && pairedHost != null && !receivedPlayback) {
-            try {
-                RemoteLink.send(context, RemoteCommand(action = "play", anime = selected, episode = episode,
-                    sources = listOf(source!!) + sources.filter { it.url != source!!.url }, language = language))
-                page = Page.REMOTE
-                Toast.makeText(context, "Lecture lancée sur la télévision", Toast.LENGTH_SHORT).show()
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                page = if (selected?.tag == "Direct") returnPage else Page.DETAIL
-                remoteError = "Lecture non envoyée : vérifiez la connexion de la télévision, puis réessayez."
-            }
-        }
-    }
+    if (page == Page.PLAYER && source != null && pairedHost != null && !receivedPlayback && castTarget == null)
+        AlertDialog(onDismissRequest = { castTarget = "here" }, title = { Text("Où regarder ?") },
+            confirmButton = { Action("Sur la télévision", primary = true) { castTarget = "tv" } },
+            dismissButton = { Action("Sur ce téléphone") { castTarget = "here" } })
     if (remoteError.isNotBlank()) AlertDialog(onDismissRequest = { remoteError = "" },
         title = { Text("Télécommande") }, text = { Text(remoteError) },
         confirmButton = { TextButton(onClick = { remoteError = "" }) { Text("Fermer") } },
@@ -771,16 +1051,29 @@ private fun TvSamaApp() {
             return@LaunchedEffect
         }
         val key = "$category|$query"
-        if (loadedCatalogKey == key && loadedGeneration == generation && catalog.isNotEmpty()) return@LaunchedEffect
+        if (catalogKey == key && loadedCatalogKey == key && loadedGeneration == generation && catalog.isNotEmpty()) return@LaunchedEffect
         pageJob?.cancel(); loadingMore = false
         val rankedSearch = trimmedQuery.isNotEmpty()
-        if (rankedSearch && page == Page.SEARCH) {
-            delay(StreamFlixProviderManager.SEARCH_DEBOUNCE_MS)
+        val cached = if (rankedSearch) recentCatalogues[key]?.filter { isCatalogueMatch(it, trimmedQuery) } else null
+        // shortcut: saved cards are keyed by query only; cache filtered categories when their key is persisted.
+        if (!cached.isNullOrEmpty()) { catalog = cached; catalogKey = key }
+        else if (rankedSearch && page == Page.SEARCH && category == "Tous") {
+            val saved = playableCards(library.cachedSearchMatches(trimmedQuery)).filter { isCatalogueMatch(it, trimmedQuery) }
+            if (saved.isNotEmpty()) { catalog = saved; catalogKey = key }
         }
-        catalogLoading = true; catalogError = ""; catalogPage = 1; hasMore = true; pagingError = false
-        if (!rankedSearch && page == Page.SEARCH) {
-            catalog = emptyList()
-        } else if (catalogKey.substringBefore('|') != category) {
+        if (rankedSearch && page == Page.SEARCH) {
+            delay(if (LowResourceDevice.isLowResource(context)) StreamFlixProviderManager.SEARCH_DEBOUNCE_LOW_RESOURCE_MS
+                else StreamFlixProviderManager.SEARCH_DEBOUNCE_MS)
+        }
+        if (page == Page.HOME && trimmedQuery.isEmpty() && loadedGeneration == -1) {
+            // First home load: the release rows, resume row and cached feed paint first; the
+            // provider round starts once the screen settled or as soon as the viewer scrolls.
+            withTimeoutOrNull(if (discoveryCards.isNotEmpty()) 2_500L else 700L) {
+                snapshotFlow { homeGridState.isScrollInProgress || homeGridState.firstVisibleItemIndex > 1 }.first { it }
+            }
+        }
+        catalogLoading = true; catalogError = ""; catalogPage = 1; hasMore = true; pagingError = false; browseRoundHadNewCards = false
+        if (catalogKey != key || !rankedSearch && page == Page.SEARCH) {
             catalog = emptyList()
         }
         catalogKey = key
@@ -788,27 +1081,32 @@ private fun TvSamaApp() {
         try {
             val result = withTimeoutOrNull(if (rankedSearch) 20_000L else 10_000L) {
                 manager.searchAllProviders(query, category, onPartial = { partial ->
-                    val relevant = if (rankedSearch) partial.filter { isCatalogueMatch(it, trimmedQuery) } else partial
-                    val mergedPartial = withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        val merged = CatalogIdentity.merge(relevant)
-                        if (rankedSearch) Recommendations.rankSearchResults(merged, trimmedQuery)
-                        else rankCatalogue(merged, query)
-                    }
-                    if (mergedPartial.isNotEmpty()) {
+                    if (catalogKey != key) return@searchAllProviders
+                    // searchAllProviders already merges and ranks each partial catalogue. The gate and
+                    // the ranking run off the main thread (they compare every card with the query).
+                    val mergedPartial = if (rankedSearch) withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        Recommendations.rankSearchResults(partial.filter { isCatalogueMatch(it, trimmedQuery) }, trimmedQuery)
+                    } else partial
+                    if (mergedPartial.isNotEmpty() && catalogKey == key) {
                         latestPartial = mergedPartial
-                        catalog = mergedPartial
+                        if (rankedSearch) appendCatalogue(mergedPartial, key) else catalog = mergedPartial
                     }
                 })
             } ?: latestPartial
 
-            val finalRelevant = if (rankedSearch) result.filter { isCatalogueMatch(it, trimmedQuery) } else result
             val finalRanked = withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val finalRelevant = if (rankedSearch) result.filter { isCatalogueMatch(it, trimmedQuery) } else result
                 val merged = CatalogIdentity.merge(finalRelevant)
                 if (rankedSearch) Recommendations.rankSearchResults(merged, trimmedQuery)
                 else rankCatalogue(merged, query)
             }
+            if (catalogKey != key) return@LaunchedEffect
             if (finalRanked.isNotEmpty()) {
-                catalog = finalRanked
+                if (rankedSearch) appendCatalogue(finalRanked, key) else catalog = finalRanked
+                if (rankedSearch) {
+                    recentCatalogues[key] = finalRanked.take(80)
+                    if (recentCatalogues.size > 4) recentCatalogues.remove(recentCatalogues.keys.first())
+                }
                 loadedCatalogKey = key
                 loadedGeneration = generation
                 if (pendingSearchSave != null && pendingSearchSave.equals(trimmedQuery, ignoreCase = true)) {
@@ -820,32 +1118,51 @@ private fun TvSamaApp() {
                 catalog = latestPartial
                 loadedCatalogKey = key
                 loadedGeneration = generation
+            } else if (catalogKey == key && catalog.isNotEmpty()) {
+                catalogError = "Résultats enregistrés. Actualisez pour réessayer les fournisseurs."
             } else {
                 catalog = emptyList()
                 catalogError = "Aucun résultat disponible. Vérifiez les fournisseurs activés ou essayez une autre recherche."
             }
+            if (!rankedSearch) browseRoundHadNewCards = catalog.isNotEmpty()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (catalogKey != key) return@LaunchedEffect
             if (latestPartial.isNotEmpty()) catalog = latestPartial
             else {
                 catalog = emptyList()
                 catalogError = "Catalogue indisponible. Vérifiez votre connexion puis réessayez."
             }
         } finally {
-            catalogLoading = false
+            if (catalogKey == key) catalogLoading = false
         }
     }
-    BackHandler(page != Page.HOME || isFullscreen || showCinemaGrid) {
-        if (isFullscreen) {
+    /** A title opened from another title's page: Back comes back to that page. */
+    fun openFromDetail(anime: Anime) {
+        selected?.let { current -> if (cardKey(current) != cardKey(anime)) detailHistory.add(current to episode?.id) }
+        openDetails(anime)
+    }
+    fun backFromDetail() {
+        detailJob?.cancel(); resolveJob?.cancel()
+        val previous = detailHistory.removeLastOrNull()
+        if (previous != null) openDetails(previous.first, previous.second) else page = returnPage
+    }
+    BackHandler(page != Page.HOME || isFullscreen || showCinemaGrid || themeGridRow != null) {
+        // Phones open the player directly in full screen: one Back leaves it.
+        if (isFullscreen && (page != Page.PLAYER || context.isPairingScreen())) {
             isFullscreen = false
             setPlayerFullscreen(hostActivity, false)
+        } else if (page == Page.HOME && themeGridRow != null) {
+            themeGridRow = null; ScrollMemory.closeGrid()
         } else if (page == Page.HOME && showCinemaGrid) {
-            showCinemaGrid = false
+            showCinemaGrid = false; ScrollMemory.closeGrid()
         } else when (page) {
             Page.PLAYER -> leavePlayer()
-            Page.DETAIL -> { detailJob?.cancel(); resolveJob?.cancel(); serverPrefetchJob?.cancel(); page = returnPage }
+            Page.DETAIL -> backFromDetail()
             Page.FAVORITES -> if (showWatched) showWatched = false else navigate(Page.HOME)
+            Page.HISTORY -> navigate(Page.FAVORITES)
+            Page.SOURCES -> navigate(Page.SETTINGS)
             else -> navigate(Page.HOME)
         }
     }
@@ -861,22 +1178,55 @@ private fun TvSamaApp() {
         dismissButton = { TextButton(onClick = { unavailableSources = emptyList() }) { Text("Fermer") } })
     Surface(Modifier.fillMaxSize(), color = if (page == Page.PLAYER) Color.Black else Ink) {
       // Titles follow the preferred version: VF shows French, VOSTFR the original (romanised).
-      CompositionLocalProvider(LocalTitleLanguage provides language) {
-        if (page == Page.PLAYER && source != null && (pairedHost == null || receivedPlayback)) {
+      CompositionLocalProvider(LocalTitleLanguage provides language, ProviderAvailabilityRevision provides providerRevision) {
+        if (page == Page.PLAYER && source != null && (pairedHost == null || receivedPlayback || castTarget == "here")) {
             Column(Modifier.fillMaxSize().then(if (inPip) Modifier else Modifier.safeDrawingPadding())) {
                 if (!inPip && !isFullscreen && playerControlsVisible && sources.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
                     items(sources) { candidate ->
-                        val selectedQuality = if (candidate.url == source?.url && currentQuality != "Détection…") currentQuality else candidate.quality
-                        Action("${candidate.provider} · $selectedQuality · ${when (candidate.mimeType) { VIDRIFT_MIME_TYPE -> "Lecteur Vidrift"; else -> "${candidate.latencyMs.takeIf { it > 0 } ?: "?"} ms" }}", selected = candidate.url == source?.url) {
-                            startPlayback(candidate)
+                        val isSelected = candidate.url == source?.url
+                        val selectedQuality = if (isSelected && currentQuality != "Détection…") currentQuality else candidate.quality
+                        val langColor = when (candidate.language) {
+                            "VF" -> Aqua
+                            "VOSTFR" -> Violet
+                            "VO" -> Coral
+                            else -> Muted
+                        }
+                        val badge = when (candidate.language) {
+                            "VF" -> "VF"
+                            "VOSTFR" -> "VOSTFR"
+                            "VO" -> "VO"
+                            else -> candidate.language
+                        }
+                        Column(modifier = Modifier.widthIn(min = 200.dp)) {
+                            Action("${candidate.provider} · $selectedQuality · ${when (candidate.mimeType) { "application/x-bittorrent" -> candidate.seeders.takeIf { it >= 0 }?.let { "$it pairs" } ?: "pairs ?"; VIDRIFT_MIME_TYPE -> "Vidrift"; else -> candidate.latencyMs.takeIf { it > 0 }?.let { "$it ms" } ?: "?" }}", selected = isSelected, primary = isSelected) {
+                                startPlayback(candidate)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                                Box(modifier = Modifier.width(if (badge == "VOSTFR") 48.dp else 34.dp).height(28.dp)
+                                    .clip(RoundedCornerShape(4.dp)).background(langColor.copy(alpha = 0.9f))
+                                    .semantics { contentDescription = "Version $badge" }, contentAlignment = Alignment.Center) {
+                                    Text(badge, color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (candidate.mimeType == "application/x-bittorrent") {
+                                    Box(modifier = Modifier.width(34.dp).height(28.dp).clip(RoundedCornerShape(4.dp))
+                                        .background(Gold.copy(alpha = 0.9f)).semantics { contentDescription = "Torrent" }, contentAlignment = Alignment.Center) {
+                                        Text("BT", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                // Bouton "i" supprimé : il générait des sources d'information qui
+                                // surchargeaient l'écran de lecture, surtout sur les faibles configs.
+                            }
                         }
                     }
                 }
-                if (!inPip && !isFullscreen && playerError.isNotBlank()) {
+                // Shown in full screen too: phones always play there and only saw a black picture.
+                if (!inPip && playerError.isNotBlank()) {
                     Text(playerError, color = Color(0xFFFFB4AB), modifier = Modifier.padding(12.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         sources.filter { it.url != source?.url }.forEach { alternative -> Action("${alternative.provider} · ${alternative.name}") { source = alternative; currentQuality = "Détection…"; playerError = "" } }
-                        Action("Actualiser") { if (selected?.tag == "Direct") page = returnPage else { page = Page.DETAIL; resolve(false, true) } }
+                        if (selected?.let(::isOfflineCopy) == true) Action("Retour aux téléchargements") { leavePlayer() }
+                        else Action("Actualiser") { if (selected?.tag == "Direct") page = returnPage else { page = Page.DETAIL; resolve(false, true) } }
                         Action("Fermer") { playerError = "" }
                     }
                 }
@@ -884,6 +1234,8 @@ private fun TvSamaApp() {
                 val playingEpisode = episode
                 val entries = playingAnime?.episodes.orEmpty().distinctBy { it.seasonNumber to it.number }
                 val episodeIndex = entries.indexOfFirst { it.number == playingEpisode?.number && it.seasonNumber == playingEpisode?.seasonNumber }
+                val offlineJob = offlineItems.getOrNull(offlineIndex)?.job?.takeIf { playingAnime?.let(::isOfflineCopy) == true }
+                val offlineNext = if (offlineJob != null && offlineIndex + 1 < offlineItems.size) ({ playDownloaded(offlineItems, offlineIndex + 1) }) else null
                 key(livePlaybackRevision) {
                     val playbackSource = source!!
                     TvSamaPlayer(source = playbackSource, anime = playingAnime, episode = playingEpisode, title = "${playingAnime?.title.orEmpty()}${playingEpisode?.title?.let { " · $it" }.orEmpty()}", poster = playingAnime?.poster.orEmpty(),
@@ -892,12 +1244,14 @@ private fun TvSamaApp() {
                     isMovie = playingAnime?.tag == "Film",
                     seasonNumber = if (playingAnime?.tag == "Film") 0 else playingEpisode?.introSeason ?: playingEpisode?.seasonNumber ?: 0,
                     episodeNumber = if (playingAnime?.tag == "Film") 0 else playingEpisode?.introNumber ?: playingEpisode?.number ?: 0,
-                    onPrevious = if (playingAnime?.tag != "Film" && episodeIndex > 0) ({ resolve(true, target = entries[episodeIndex - 1]) }) else null,
-                    onNext = if (playingAnime?.tag != "Film" && episodeIndex >= 0 && episodeIndex + 1 < entries.size) ({ resolve(true, target = entries[episodeIndex + 1]) }) else null,
-                    onAutoNext = if (autoplay && playingAnime?.tag !in listOf("Film", "Direct") && episodeIndex >= 0 && episodeIndex + 1 < entries.size)
+                    onPrevious = if (offlineJob != null) { if (offlineIndex > 0) ({ playDownloaded(offlineItems, offlineIndex - 1) }) else null }
+                        else if (playingAnime?.tag != "Film" && episodeIndex > 0) ({ resolve(true, target = entries[episodeIndex - 1]) }) else null,
+                    onNext = if (offlineJob != null) offlineNext else if (playingAnime?.tag != "Film" && episodeIndex >= 0 && episodeIndex + 1 < entries.size) ({ resolve(true, target = entries[episodeIndex + 1]) }) else null,
+                    onAutoNext = if (offlineJob != null) offlineNext.takeIf { autoplay } else if (autoplay && playingAnime?.tag !in listOf("Film", "Direct") && episodeIndex >= 0 && episodeIndex + 1 < entries.size)
                         ({ resolve(true, target = entries[episodeIndex + 1]) }) else null,
-                    resumeAt = playingAnime?.takeUnless { it.isLiveContent() }?.let { library.progress(it, playingEpisode) } ?: 0,
+                    resumeAt = if (offlineJob != null) OfflineExtras.position(context, offlineJob.id) else playingAnime?.takeUnless { it.isLiveContent() }?.let { library.progress(it, playingEpisode) } ?: 0,
                     subtitlesEnabled = subtitlesEnabled,
+                    offlineSegments = offlineSegments.takeIf { isOfflinePlayback(playbackSource) },
                     onActualQuality = { currentQuality = it },
                     onPrefetchNext = if (playingAnime?.tag == "Série" && episodeIndex >= 0 && episodeIndex + 1 < entries.size) ({
                         prefetchJob?.cancel()
@@ -918,9 +1272,14 @@ private fun TvSamaApp() {
                         isFullscreen = !isFullscreen
                         setPlayerFullscreen(hostActivity, isFullscreen)
                     },
-                    onProgress = { position, duration -> playingAnime?.takeUnless { it.isLiveContent() }?.let { library.saveAsync(it, playingEpisode, position, duration) } },
+                    onProgress = { position, duration, creditsAt -> if (offlineJob != null) OfflineExtras.savePosition(context, offlineJob.id, position, duration) else playingAnime?.takeUnless { it.isLiveContent() || isOfflineCopy(it) }?.let { library.saveAsync(it, playingEpisode, position, duration, creditsAt) } },
                     modifier = Modifier.weight(1f).fillMaxWidth(), onError = playbackError@ { message ->
                         if (source != playbackSource) return@playbackError
+                        // Offline copy: no online fallback, no source hunting — say the file itself failed.
+                        if (isOfflinePlayback(playbackSource)) {
+                            playerError = "Ce fichier téléchargé ne peut pas être lu sur cet appareil. Supprimez-le et téléchargez une autre source."
+                            return@playbackError
+                        }
                         source?.let { invalidateResolvedStream(it) }
                         playerError = message
                         if (message == SHORT_PROGRAM_ERROR || message == UNKNOWN_PROGRAM_ERROR) {
@@ -960,7 +1319,11 @@ private fun TvSamaApp() {
                         }
                         playingAnime?.takeUnless { it.tag == "Direct" }?.let { animeForRetry ->
                             failed?.let { failedVideos.add(it) }
-                            val alternative = sources.firstOrNull { it.url !in failedVideos }
+                            val candidates = sources.filter { it.url !in failedVideos }
+                            val alternative = candidates.firstOrNull {
+                                it.provider == source?.provider && it.mimeType != "application/x-bittorrent"
+                            } ?: candidates.firstOrNull { it.mimeType != "application/x-bittorrent" }
+                                ?: candidates.firstOrNull()
                             if (alternative != null) {
                                 source = alternative; currentQuality = "Détection…"; playerError = ""
                             } else if (!retryUsed) {
@@ -969,7 +1332,19 @@ private fun TvSamaApp() {
                                     try {
                                         val refreshed = manager.resolveSources(animeForRetry, playingEpisode, language, refresh = true)
                                         sources = refreshed.filter { it.url !in failedVideos }
-                                        if (sources.isNotEmpty()) { source = sources.first(); currentQuality = "Détection…"; playerError = "" }
+                                        if (sources.isEmpty() && PlaybackPrefs.alternateVersion(context)) {
+                                            // Every reader of this version failed (e.g. multi-audio releases without
+                                            // French audio): continue in the other version instead of stopping.
+                                            val other = otherVersion(language)
+                                            val alternate = manager.resolveSources(animeForRetry, playingEpisode, other)
+                                                .filter { it.url !in failedVideos }
+                                            if (alternate.isNotEmpty()) {
+                                                detailError = "Pas de $language pour cet épisode : lecture en $other."
+                                                switchedFrom = VersionSwitch(language, playingEpisode?.seasonNumber)
+                                                language = other; sources = alternate
+                                            }
+                                        }
+                                        if (sources.isNotEmpty()) { source = choosePlaybackSource(sources, null, language) ?: sources.first(); currentQuality = "Détection…"; playerError = "" }
                                         else playerError = if (message in listOf(SHORT_PROGRAM_ERROR, UNKNOWN_PROGRAM_ERROR, LANGUAGE_MISMATCH_ERROR))
                                             "$message Aucun autre serveur confirmé pour ce contenu." else
                                             "Aucun autre serveur lisible pour cet épisode. Choisissez une autre version ou réessayez plus tard."
@@ -980,6 +1355,7 @@ private fun TvSamaApp() {
                         }
                     },
                     onEnded = {
+                        if (offlineJob != null && autoplay) offlineNext?.invoke()
                         val entries = selected?.episodes.orEmpty().distinctBy { it.seasonNumber to it.number }
                         val index = entries.indexOfFirst { it.number == episode?.number && it.seasonNumber == episode?.seasonNumber }
                         if (playingAnime?.tag !in listOf("Film", "Direct") && autoplay && index >= 0 && index + 1 < entries.size) {
@@ -1021,34 +1397,46 @@ private fun TvSamaApp() {
                         Spacer(Modifier.width(6.dp))
                         Text("Rechercher", maxLines = 1)
                     }
-                    if (!wide && menuExpanded) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
-                        items(Page.entries.filter { it != Page.DETAIL && it != Page.PLAYER && it != Page.SEARCH && (it != Page.REMOTE || pairedHost != null) }.withIndex().toList()) { (index, destination) ->
-                            Action(destination.label, Modifier.then(if (index == 0) Modifier.focusRequester(menuFocus) else Modifier), selected = page == destination) { navigate(destination); menuExpanded = false }
-                        }
-                    }
+                    if (!wide && menuExpanded) NavPillRow(page, pairedHost != null, menuFocus) { navigate(it); menuExpanded = false }
 
                     when (page) {
                         Page.REMOTE -> RemoteControls { navigate(Page.HOME) }
                         Page.HOME, Page.SEARCH -> {
                             val keyboard = LocalSoftwareKeyboardController.current
                             val focusManager = LocalFocusManager.current
-                            val displayCinemaRows = remember(cinemaRows, featured) {
-                                cinemaRows.filter { it.films.isNotEmpty() }.ifEmpty {
-                                    if (featured.isNotEmpty()) listOf(CinemaRow("Sorties cinéma", featured)) else emptyList()
-                                }
+                            val displayCinemaRows = remember(cinemaRows, featured, taste) {
+                                // One "Au cinéma" row: this week, now showing and coming soon together, without
+                                // the regional releases the viewer never asked for.
+                                val timeline = cinemaTimeline(cinemaRows).filter { SuggestionGate.allows(it, taste) }
+                                if (timeline.isNotEmpty()) listOf(CinemaRow("Au cinéma", timeline))
+                                else if (featured.isNotEmpty()) listOf(CinemaRow("Au cinéma", featured)) else emptyList()
                             }
-                            if (page == Page.HOME && showCinemaGrid && displayCinemaRows.isNotEmpty()) {
+                            val openedTheme = themeGridRow
+                            if (page == Page.HOME && openedTheme != null) {
+                                val live = if (openedTheme.title == DISCOVER_TITLE) ThemedCatalog.Row(null, DISCOVER_TITLE, openedTheme.tagline, discoveryCards.take(ThemedCatalog.PRELOADED), discoveryCards) else openedTheme
+                                ThemeGridPage(live, themedCatalog, taste, wide, onBack = { themeGridRow = null; ScrollMemory.closeGrid() }, onOpen = { openDetails(it) },
+                                    onNearEnd = if (live.title == DISCOVER_TITLE) ({ if (hasMore && !loadingMore) loadMore() }) else null, cardModifier = { cardModifier(it) })
+                            } else if (page == Page.HOME && showCinemaGrid && displayCinemaRows.isNotEmpty()) {
+                                // Like the other categories: a title opened from here comes back here.
                                 ReleaseGridPage(
                                     rows = displayCinemaRows,
                                     wide = wide,
-                                    onBack = { showCinemaGrid = false },
-                                    onOpen = { showCinemaGrid = false; openDetails(it) }
+                                    onBack = { showCinemaGrid = false; ScrollMemory.closeGrid() },
+                                    onOpen = { openDetails(it) },
+                                    cardModifier = { cardModifier(it) }
                                 )
                             } else {
+                            val recentFocus = remember { FocusRequester() }
+                            val categoryFocus = remember { FocusRequester() }
+                            // Phone in landscape (~360 dp tall): the stacked header left no room for results.
+                            val shortScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
                             if (page == Page.SEARCH) {
                                 val searchFocus = remember { FocusRequester() }
                                 LaunchedEffect(Unit) { searchFocus.requestFocus(); keyboard?.show() }
-                                SectionTitle("Qu’allez-vous regarder ?", "Une recherche dans vos catalogues français.")
+                                // Compact search header: a small inline title (not the 34sp SectionTitle)
+                                // so at least two rows of content cards stay visible above the fold.
+                                if (!shortScreen) Text("Qu’allez-vous regarder ?", style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White, modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedTextField(
                                         value = query,
@@ -1056,6 +1444,13 @@ private fun TvSamaApp() {
                                         modifier = Modifier
                                             .weight(1f)
                                             .focusRequester(searchFocus)
+                                            .onPreviewKeyEvent { event ->
+                                                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                                    keyboard?.hide()
+                                                    (if (recentSearches.isNotEmpty()) recentFocus else categoryFocus).requestFocus()
+                                                    true
+                                                } else false
+                                            }
                                             .onFocusChanged { searchFieldFocused = it.isFocused },
                                         placeholder = { Text("Film, série, animation…") },
                                         singleLine = true,
@@ -1082,43 +1477,87 @@ private fun TvSamaApp() {
                                     }
                                 }
                             }
-                            if (page == Page.SEARCH && recentSearches.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (page == Page.SEARCH && recentSearches.isNotEmpty() && (!shortScreen || query.isBlank())) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Recherches récentes", color = Muted, fontSize = 12.sp)
-                                        TextButton(onClick = { library.clearSearches(); recentSearches = emptyList() }) { Text("Tout effacer", fontSize = 12.sp) }
+                                        Text("Recherches récentes", color = Muted, fontSize = 11.sp)
+                                        TextButton(onClick = { library.clearSearches(); recentSearches = emptyList() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Tout effacer", fontSize = 11.sp) }
                                     }
-                                    recentSearches.chunked(6).take(2).forEach { row ->
+                                    // Une seule rangée compacte pour laisser deux lignes de cartes visibles.
+                                    recentSearches.chunked(6).take(1).forEach { row ->
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(row) { text ->
                                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clip(MaterialTheme.shapes.small).background(Color(0xFF1E1E1E))) {
-                                                TextButton(onClick = {
+                                                TextButton(modifier = if (text == row.first()) Modifier.focusRequester(recentFocus) else Modifier, onClick = {
                                                     query = text
                                                     library.rememberSearch(text, hasResults = true)
                                                     recentSearches = library.searches()
                                                     keyboard?.hide()
                                                     focusManager.clearFocus()
-                                                }) { Text(text, maxLines = 1) }
+                                                }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(text, maxLines = 1, fontSize = 12.sp) }
                                                 TextButton(onClick = {
                                                     library.removeSearch(text)
                                                     recentSearches = library.searches()
-                                                }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("×", color = Muted) }
+                                                }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("×", color = Muted, fontSize = 12.sp) }
                                             }
                                         } }
                                     }
                                 }
                             }
                             if (context.isTelevision() && catalog.isEmpty() && query.isBlank()) {
-                                Text("Scannez le QR avec votre téléphone pour rechercher et lancer un média.", color = Muted)
+                                Text("Scannez le QR avec votre téléphone.", color = Muted)
                                 Action("Parcourir le catalogue sur la TV") { generation++ }
                             }
-                            CategoryRail(category) { when (it) { "TV" -> navigate(Page.TV); "Diffusions en direct" -> navigate(Page.LIVE); else -> category = it } }
-                            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.End) { Action(if (catalogLoading) "Chargement…" else "↻ Actualiser", enabled = !catalogLoading) { generation++ } }
-                            if (catalogLoading || (page == Page.HOME && query.isBlank() && catalog.isNotEmpty() && discoveryCards.isEmpty()))
-                                LinearProgressIndicator(Modifier.fillMaxWidth(), color = Color.White)
+                            val categories: @Composable () -> Unit = {
+                                CategoryRail(category, firstItemFocus = if (page == Page.SEARCH) categoryFocus else null) {
+                                    keyboard?.hide(); focusManager.clearFocus()
+                                    when (it) { "TV" -> navigate(Page.TV); "Diffusions en direct" -> navigate(Page.LIVE); else -> category = it }
+                                }
+                            }
+                            // Short screens: the category row scrolls away with the results (first grid item).
+                            val compactCategories: @Composable () -> Unit = {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(Modifier.weight(1f)) { categories() }
+                                    Action(if (catalogLoading) "…" else "↻", enabled = !catalogLoading) { generation++ }
+                                }
+                            }
+                            // "Actualiser" sits on the filter line: one row less above the content.
+                            if (!shortScreen) Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Box(Modifier.weight(1f)) { categories() }
+                                Action(if (catalogLoading) "Chargement…" else "↻ Actualiser", enabled = !catalogLoading) { generation++ }
+                            }
+                            // A background refresh behind a feed already on screen stays silent (the
+                            // "Actualiser" button reads "Chargement…"); the bar is only for empty screens.
+                            if ((catalogLoading && !(page == Page.HOME && query.isBlank() && discoveryCards.isNotEmpty())) ||
+                                (page == Page.HOME && query.isBlank() && catalog.isNotEmpty() && discoveryCards.isEmpty()))
+                                BusyBar(Modifier.fillMaxWidth(), color = Color.White)
                             if (catalogError.isNotBlank() && catalog.isEmpty()) Text(catalogError, color = Muted, modifier = Modifier.padding(vertical = 14.dp))
+                            val visibleCatalog = catalog.takeIf { catalogKey == "$category|$query" }.orEmpty()
+                            val displayedCards = if (page == Page.HOME && query.isBlank()) {
+                                if (discoveryCards.isNotEmpty()) discoveryCards else visibleCatalog
+                            } else visibleCatalog
+                            // Home ("Tous"): fixed rows, two or three themes drawn at each launch, then the endless "À découvrir" grid.
+                            val homeRows = page == Page.HOME && query.isBlank() && category == "Tous"
+                            val homeFeed = page == Page.HOME && query.isBlank()
+                            val allCards = remember(displayedCards) { displayedCards.distinctBy(::cardKey) }
+                            val uniqueCards = remember(allCards, homeFeed, discoveryLimit) { if (homeFeed) allCards.take(discoveryLimit) else allCards }
+                            // Years of the series about to be shown, looked up quietly in the background.
+                            LaunchedEffect(uniqueCards.size, page) {
+                                val missing = uniqueCards.filter { SeriesYears.needs(it) && CatalogIdentity.title(it.title) !in seriesYears }.map { it.title }.take(48)
+                                if (missing.isNotEmpty()) runCatching { SeriesYears.fill(context, missing) { key, year -> seriesYears[key] = year } }
+                            }
+                            if (homeFeed) LaunchedEffect(homeGridState, allCards.size) {
+                                snapshotFlow {
+                                    val info = homeGridState.layoutInfo
+                                    (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 6
+                                }.distinctUntilChanged().collect { nearEnd ->
+                                    if (nearEnd && discoveryLimit < allCards.size) discoveryLimit += HOME_NEXT_WINDOW
+                                }
+                            }
                             LazyVerticalGrid(columns = GridCells.Adaptive(if (compactPosters) { if (wide) 125.dp else 110.dp } else { if (wide) 175.dp else 130.dp }), state = if (page == Page.HOME) homeGridState else searchGridState,
-                                modifier = Modifier.weight(1f).alpha(if (page == Page.SEARCH && catalogLoading && catalog.isNotEmpty()) 0.6f else 1f),
+                                modifier = Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+                                if (shortScreen) item(key = "section:categories", contentType = "categories", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { compactCategories() }
                                 if (page == Page.HOME) {
                                     if (displayCinemaRows.isNotEmpty()) {
                                         displayCinemaRows.forEach { row ->
@@ -1140,23 +1579,47 @@ private fun TvSamaApp() {
                                     }
                                 }
                                 if (page == Page.HOME && history.isNotEmpty()) item(key = "section:resume", contentType = "resume", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                    LaunchedEffect(history.size) {
+                                        ResumeBackdrops.fill(context, history.take(12).map { it.anime }) { key, url -> resumeBackdrops[key] = url }
+                                    }
                                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Text("Reprendre", style = MaterialTheme.typography.titleLarge)
+                                        RowHeading("Reprendre", if (history.size == 1) "1 titre en cours" else "${history.size} titres en cours")
                                         LazyRow(state = resumeRowState, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            items(history, key = { cardKey(it.anime) }) { entry -> ResumeCard(entry, onRemove = { library.hideResume(entry.anime); history = playableHistory(library.continuing()) }) { openDetails(entry.anime, entry.episodeId) } }
+                                            items(history, key = { cardKey(it.anime) }) { entry -> ResumeCard(entry, backdrop = resumeBackdrops[ResumeBackdrops.key(entry.anime)] ?: ResumeBackdrops.known(context, entry.anime), onRemove = { library.hideResume(entry.anime); history = playableHistory(library.continuing()) }) { openDetails(entry.anime, entry.episodeId) } }
                                         }
                                     }
                                 }
+                                if (homeRows) {
+                                    val tonight = themeRows.firstOrNull()?.takeIf { it.theme == null }
+                                    // Two or three themes, drawn anew at each launch (the session order is already random).
+                                    val drawn = themeRows.filter { it.theme != null }.take(if (ThemedCatalog.launchSeed % 2 == 0L) 2 else 3)
+                                    fun skeleton(slot: String, title: String?) =
+                                        item(key = "section:skeleton:$slot", contentType = "theme-row", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ThemeRowSkeleton(title) }
+                                    fun row(row: ThemedCatalog.Row) =
+                                        item(key = "section:theme:${row.title}", contentType = "theme-row", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                            ThemeCarousel(row, onOpen = { openDetails(it) }, onMore = { themeGridRow = row }, cardModifier = { cardModifier(it) })
+                                        }
+                                    // Rows still loading keep their place as skeletons: nothing moves when they arrive.
+                                    val rowsLoading = themeRows.isEmpty() && !themeRowsFailed && themedCatalog.available
+                                    when {
+                                        forYouRow != null -> row(forYouRow!!)
+                                        forYouPending && (recommendationHistory.isNotEmpty() || favorites.isNotEmpty()) -> skeleton("foryou", ForYou.TITLE)
+                                    }
+                                    if (tonight != null) row(tonight) else if (rowsLoading) skeleton("tonight", ThemedCatalog.TONIGHT_TITLE)
+                                    if (drawn.isNotEmpty()) drawn.forEach { row(it) }
+                                    else if (rowsLoading) { skeleton("theme1", null); skeleton("theme2", null) }
+                                }
                                 item(key = "section:discover", contentType = "section-header", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                                    Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp)) {
-                                        Text(if (page == Page.SEARCH) "${catalog.size} titres" else "À découvrir", style = MaterialTheme.typography.titleLarge)
+                                    Box(Modifier.fillMaxWidth().padding(top = if (page == Page.SEARCH) 4.dp else 12.dp, bottom = 2.dp)) {
+                                        if (page == Page.SEARCH) Text("${visibleCatalog.size} titres", color = Muted, fontSize = 12.sp)
+                                        else Text("À découvrir", style = MaterialTheme.typography.titleLarge)
                                     }
                                 }
-                                val displayedCards = if (page == Page.HOME && query.isBlank()) {
-                                    if (discoveryCards.isNotEmpty()) discoveryCards else catalog
-                                } else catalog
-                                items(displayedCards.distinctBy(::cardKey), key = ::cardKey, contentType = { "poster" }) { anime ->
-                                    PosterCard(anime, cardModifier(anime), query = if (page == Page.SEARCH) query else "") {
+                                items(uniqueCards, key = ::cardKey, contentType = { "poster" }) { anime ->
+                                    // One copy per card and year, not one per frame (a new object defeats skipping).
+                                    val year = if (SeriesYears.needs(anime)) seriesYears[CatalogIdentity.title(anime.title)] else null
+                                    val card = remember(anime, year) { if (year != null) withYear(anime) else anime }
+                                    PosterCard(card, cardModifier(anime), query = if (page == Page.SEARCH) query else "") {
                                         keyboard?.hide(); focusManager.clearFocus()
                                         if (page == Page.SEARCH && SearchHistoryPolicy.isRecordable(query)) {
                                             val recordedQuery = query.ifBlank { anime.displayTitle(language) }
@@ -1166,7 +1629,7 @@ private fun TvSamaApp() {
                                         openDetails(anime)
                                     }
                                 }
-                                if (catalog.isNotEmpty() && hasMore) item(key = "section:more", contentType = "more", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                if (hasMore && (!homeFeed || uniqueCards.size >= allCards.size) && (visibleCatalog.isNotEmpty() || query.isBlank() && !catalogLoading)) item(key = "section:more", contentType = "more", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                                     Action(if (loadingMore) "Chargement…" else if (pagingError) "Réessayer le chargement" else "Afficher davantage", enabled = !loadingMore) {
                                         loadMore()
                                     }
@@ -1176,12 +1639,101 @@ private fun TvSamaApp() {
                         }
                         Page.DETAIL -> selected?.let { anime ->
                             val shownTitle = anime.displayTitle(language)
-                            val overview = remember(anime) { SynopsisResolver.resolveOverview(anime) }
-                            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
-                                item { Action("‹ ${returnPage.label}") { page = returnPage; detailJob?.cancel(); resolveJob?.cancel(); serverPrefetchJob?.cancel() } }
+                            val resumePosition = remember(anime, episode, history) { library.progress(anime, episode) }
+                            val inMyList = remember(anime, favorites) { favorites.any { LibraryStore.sameFavorite(it, anime) } }
+                            val overview = remember(anime) {
+                                try { SynopsisResolver.resolveOverview(anime) }
+                                catch (e: Exception) { SynopsisResolver.ResolvedOverview("", "none") }
+                                catch (e: Error) { SynopsisResolver.ResolvedOverview("", "none") }
+                            }
+                            // Only French text is shown: an English/Japanese provider synopsis is
+                            // replaced by TMDb's public French one, or left out.
+                            var frenchSynopsis by remember(anime.id) { mutableStateOf(FrenchSynopsis.cached(anime)) }
+                            var similar by remember(anime.id) { mutableStateOf(DetailMemory.similar[anime.id]) }
+                            var similarLoading by remember(anime.id) { mutableStateOf(false) }
+                            var similarGrid by remember(anime.id) { mutableStateOf<ThemedCatalog.Row?>(null) }
+                            var synopsisPending by remember(anime.id) { mutableStateOf(frenchSynopsis == null && !anime.isLiveContent()) }
+                            LaunchedEffect(anime.id, overview.source) {
+                                if (overview.source != "native" && frenchSynopsis == null && !anime.isLiveContent())
+                                    frenchSynopsis = FrenchSynopsis.find(anime)
+                                synopsisPending = false
+                            }
+                            val synopsis = if (overview.source == "native") overview.text else frenchSynopsis.orEmpty()
+                            var showDownloadDialog by remember { mutableStateOf(false) }
+                            var downloadEpisode by remember { mutableStateOf<Episode?>(null) }
+                            var downloadState by remember(anime.id) { mutableStateOf<String?>(null) }
+                            var seasonDownload by remember(anime.id) { mutableStateOf("") }
+                            var downloadedEpisodes by remember(anime.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+                            LaunchedEffect(anime.id, downloadState, seasonDownload) {
+                                downloadedEpisodes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    OfflineDownloads.episodeStates(context, anime.id)
+                                }
+                            }
+                            /**
+                             * "Source automatique": resolves the episodes a few at a time, prefers a season
+                             * pack shared by several of them (one torrent for all), then best quality and
+                             * speed per episode. Also used without the option for whole seasons.
+                             */
+                            fun autoDownload(targets: List<Episode?>) {
+                                if (seasonDownload.endsWith("…")) return
+                                val version = versionForEpisode(language, switchedFrom, targets.firstOrNull()?.seasonNumber, retry = false)
+                                val low = LowResourceDevice.isLowResource(context)
+                                scope.launch {
+                                    seasonDownload = if (targets.size > 1) "Recherche des sources de ${targets.size} épisodes…" else "Recherche de la meilleure source…"
+                                    val gate = kotlinx.coroutines.sync.Semaphore(if (low) 2 else 4)
+                                    var searched = 0
+                                    val found = kotlinx.coroutines.coroutineScope {
+                                        targets.map { chosen -> async<List<VideoSource>>(kotlinx.coroutines.Dispatchers.IO) {
+                                            gate.acquire()
+                                            try { manager.resolveSources(anime, chosen, version) }
+                                            catch (e: CancellationException) { throw e }
+                                            catch (_: Exception) { emptyList() }
+                                            finally {
+                                                gate.release()
+                                                if (targets.size > 1) seasonDownload = "Recherche des sources : ${++searched}/${targets.size}…"
+                                            }
+                                        } }.awaitAll()
+                                    }
+                                    val packs = OfflineDownloads.seasonPacks(found)
+                                    var queued = 0; var missing = 0
+                                    targets.zip(found).forEach { (chosen, list) ->
+                                        val best = OfflineDownloads.chooseAutoDownloadSource(list, version, low, packs)
+                                        if (best == null) { missing++; return@forEach }
+                                        val ep = chosen?.takeIf { anime.tag != "Film" }
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            OfflineDownloads.download(context, best, downloadTitleFor(anime, ep, version), anime.id, anime.tag, downloadMetaFor(anime, ep, version))
+                                        }.onSuccess { queued++; keepExtrasOffline(anime, ep, best, downloadTitleFor(anime, ep, version)); if (queued == 1) noteTaste(anime, TasteProfile.Signal.DOWNLOAD) }.onFailure { missing++ }
+                                    }
+                                    seasonDownload = when {
+                                        queued == 0 -> "Aucune source $version téléchargeable."
+                                        targets.size == 1 -> "Téléchargement lancé."
+                                        else -> "$queued épisode(s) en téléchargement" + (if (missing > 0) " · $missing sans source $version" else "")
+                                    }
+                                    downloadState = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        OfflineDownloads.contentDownloadState(context, anime.id)
+                                    }
+                                }
+                            }
+                            LaunchedEffect(anime.id) {
+                                val savedState = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    OfflineDownloads.contentDownloadState(context, anime.id)
+                                }
+                                if (downloadState == null) downloadState = savedState
+                            }
+                            // "Voir plus" of a similar row: its endless grid in place of the page, Back returns here.
+                            val openSimilar = similarGrid
+                            BackHandler(openSimilar != null) { similarGrid = null; ScrollMemory.closeGrid() }
+                            if (openSimilar != null) Box(Modifier.fillMaxWidth().weight(1f)) {
+                                ThemeGridPage(openSimilar, themedCatalog, taste, wide, onBack = { similarGrid = null; ScrollMemory.closeGrid() },
+                                    onOpen = { similarGrid = null; ScrollMemory.closeGrid(); openFromDetail(it) })
+                            } else
+                            LazyColumn(Modifier.weight(1f), state = remember(anime.id) { DetailMemory.list(anime.id) },
+                                verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
+                                item { Action("‹ " + (detailHistory.lastOrNull()?.first?.displayTitle(language)
+                                    ?: if (returnPage == Page.FAVORITES && showWatched) "Contenu visionné" else returnPage.label)) { backFromDetail() } }
                                 if (!wide) item {
                                     Artwork(anime.poster.ifBlank { anime.banner }, shownTitle,
-                                        Modifier.fillMaxWidth().height(240.dp), crop = false)
+                                        Modifier.fillMaxWidth().height(170.dp), crop = false)
                                 }
                                 item {
                                     Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -1189,102 +1741,207 @@ private fun TvSamaApp() {
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                             Text(anime.tag.uppercase(), color = Accent, fontSize = 12.sp, letterSpacing = 2.sp)
                                             SectionTitle(shownTitle)
-                                            Text((listOfNotNull(CatalogIdentity.effectiveYear(anime)?.toString()) + anime.genres).joinToString(" · "), color = Muted)
-                                            ReleaseInfo(anime)
-                                            if (anime.tag == "Série") Text(listOfNotNull(
-                                                anime.firstAired?.let { "Première diffusion : $it" },
-                                                anime.seriesStatus ?: "Statut non communiqué",
-                                                anime.lastAired?.takeIf { anime.seriesStatus in listOf("Terminée", "Annulée") }?.let { "Dernière diffusion : $it" }
-                                            ).joinToString(" · "), color = Muted)
-                                            anime.metadataUrl?.let { url -> TextButton(onClick = {
-                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                            }) { Text("Métadonnées TVmaze · CC BY-SA", color = Muted) } }
-                                            if (overview.source == "machine") {
-                                                Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
-                                                    Text("Traduit automatiquement", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                                            // The year/genre line keeps its height while it loads: the buttons below never move.
+                                            Box(Modifier.heightIn(min = 22.dp), contentAlignment = Alignment.CenterStart) {
+                                                val period = ReleaseInfoFormatter.detailPeriod(anime)
+                                                // Genres known on the device (TMDb facts of the card) show before the sites answer.
+                                                val genres = remember(anime) { ReleaseInfoFormatter.detailGenres(TitleFacts.apply(context, anime)) }
+                                                val imdb by produceState<ImdbRatings.Rating?>(null, anime.imdbId, anime.tmdbId, anime.id) {
+                                                    val imdbId = ImdbRatings.imdbIdFor(context, anime)
+                                                    value = withContext(kotlinx.coroutines.Dispatchers.IO) { ImdbRatings.lookup(context, imdbId) }
+                                                    // First use: the index is built in the background, then the rating appears.
+                                                    if (value == null && ImdbRatings.number(imdbId) != null && !ImdbRatings.available(context)) {
+                                                        ImdbRatings.refreshIfStale(context)
+                                                        value = withContext(kotlinx.coroutines.Dispatchers.IO) { ImdbRatings.lookup(context, imdbId) }
+                                                    }
                                                 }
+                                                if (period != null || genres.isNotEmpty() || imdb != null)
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        period?.let { Text(it, color = Muted, maxLines = 1) }
+                                                        if (genres.isNotEmpty()) Text(genres.joinToString(" · "), color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false))
+                                                        imdb?.let { ImdbScore(it) }
+                                                    }
+                                                else if (detailLoading) SkeletonBar(Modifier.width(200.dp).height(14.dp))
                                             }
-                                            Text(overview.text.ifBlank { "Le synopsis n'est pas disponible pour ce titre." }, color = Color(0xFFE0E0E0))
+                                            if (anime.metadataUrl?.contains("tvmaze") == true) Text("Données TVmaze · CC BY-SA", color = Muted, fontSize = 11.sp)
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 listOf("VF", "VOSTFR").forEach { version ->
-                                                    Action(version, selected = language == version, enabled = !streamLoading) {
-                                                        language = version; library.setLanguage(version)
+                                                    Action(version, selected = language == version) {
+                                                        language = version; switchedFrom = null
                                                         sources = emptyList(); detailError = ""
+                                                        resolve(false, refresh = true, chosenLanguage = version, allowAlternate = false)
                                                     }
                                                 }
                                             }
-                                            if (anime.provider == "AlloCiné") Text("Sortie cinéma · disponibilité à vérifier dans vos sources.", color = Muted)
-                                            var showDownloadDialog by remember { mutableStateOf(false) }
                                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Action(if (streamLoading && sources.isEmpty()) "Recherche des serveurs…" else if (anime.provider == "AlloCiné") "Rechercher une source" else if (library.progress(anime, episode) > 0) "▶ Reprendre" else "▶ Regarder", primary = true, enabled = !detailLoading && (!streamLoading || sources.isNotEmpty())) {
+                                                // Fixed width: "Recherche des serveurs…" → "▶ Regarder" must not slide "+ Ma liste" under the finger.
+                                                Action(if (streamLoading && sources.isEmpty()) "Recherche des serveurs…" else if (anime.provider == "AlloCiné") "Rechercher une source" else if (resumePosition > 0) "▶ Reprendre" else "▶ Regarder",
+                                                    Modifier.width(250.dp), primary = true, enabled = !streamLoading || sources.isNotEmpty()) {
                                                     if (sources.isNotEmpty()) { retryPlayback = { resolve(true, true) }
-                                                        startPlayback(choosePlaybackSource(sources, preferredSource, language) ?: sources.first())
+                                                        choosePlaybackSource(sources, preferredSource, language)?.let(::startPlayback)
                                                     }
                                                     else resolve(true, target = episode ?: library.resumeEpisode(anime))
                                                 }
-                                                val inMyList = favorites.any { LibraryStore.sameFavorite(it, anime) }
                                                 Action(if (inMyList) "✓ Retirer de ma liste" else "+ Ma liste") {
+                                                    if (!inMyList) noteTaste(anime, TasteProfile.Signal.FAVORITE)
                                                     library.setFavorite(anime, !inMyList)
                                                     favorites = playableCards(library.favorites())
                                                 }
-                                                if (anime.provider != "AlloCiné") {
-                                                    val dlState = remember(sources) {
-                                                        OfflineDownloads.contentDownloadState(context, anime.id)
-                                                    }
-                                                    Action(when (dlState) {
-                                                        null -> "⬇ Télécharger"
+                                                if (anime.provider != "AlloCiné" && anime.tag == "Film") {
+                                                    Action(when (downloadState) {
+                                                        null -> "↓ Télécharger"
                                                         "Terminé" -> "✓ Téléchargé"
-                                                        else -> "⬇ $dlState"
+                                                        else -> "↓ $downloadState"
                                                     }, enabled = !detailLoading) {
-                                                        if (sources.isNotEmpty()) showDownloadDialog = true
-                                                        else resolve(true, target = episode ?: library.resumeEpisode(anime))
+                                                        if (PlaybackPrefs.autoDownloadSource(context)) autoDownload(listOf(episode ?: anime.episodes.firstOrNull()))
+                                                        else if (sources.isNotEmpty()) showDownloadDialog = true
+                                                        else resolve(false, target = episode ?: library.resumeEpisode(anime)).also { showDownloadDialog = true }
                                                     }
                                                 }
                                             }
+                                            // Synopsis after the buttons (as on Netflix): when it arrives late it pushes nothing.
+                                            if (synopsis.isNotBlank()) {
+                                                // Narrow screens: a long synopsis pushed the play button off screen.
+                                                var expanded by remember(anime.id) { mutableStateOf(false) }
+                                                var cut by remember(anime.id) { mutableStateOf(false) }
+                                                Column(if (wide || !(cut || expanded)) Modifier else Modifier.clickable { expanded = !expanded }) {
+                                                    Text(synopsis, color = Color(0xFFE0E0E0), maxLines = if (wide || expanded) Int.MAX_VALUE else 4,
+                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                        onTextLayout = { if (!expanded) cut = it.hasVisualOverflow })
+                                                    if (!wide && (cut || expanded)) Text(if (expanded) "Réduire" else "Lire la suite", color = Accent, fontSize = 13.sp)
+                                                }
+                                            }
+                                            else if (synopsisPending || detailLoading) TextSkeleton(3)
                                             if (showDownloadDialog && sources.isNotEmpty()) {
                                                 fr.nekotv.downloads.DownloadOptionsDialog(
-                                                    sources = sources,
+                                                    sources = sources, language = language,
+                                                    contentTitle = anime.displayTitle(language),
                                                     onConfirm = { selectedSource ->
-                                                        val epTitle = episode?.let { " · S${it.seasonNumber}E${it.number} ${it.title}" } ?: ""
-                                                        OfflineDownloads.download(context, selectedSource, anime.displayTitle(language) + epTitle, anime.id, anime.tag)
+                                                        val epForDownload = (downloadEpisode ?: episode)?.takeIf { anime.tag != "Film" }
+                                                        val downloadTitle = downloadTitleFor(anime, epForDownload, language)
                                                         showDownloadDialog = false
+                                                        downloadEpisode = null
+                                                        downloadState = "En file"
+                                                        scope.launch {
+                                                            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                                OfflineDownloads.download(context, selectedSource, downloadTitle, anime.id, anime.tag, downloadMetaFor(anime, epForDownload, language))
+                                                            }
+                                                            if (selected?.id == anime.id) {
+                                                                result.onFailure {
+                                                                    detailError = "Téléchargement impossible : ${it.message.orEmpty()}"
+                                                                    downloadState = null
+                                                                }.onSuccess {
+                                                                    noteTaste(anime, TasteProfile.Signal.DOWNLOAD)
+                                                                    keepExtrasOffline(anime, epForDownload, selectedSource, downloadTitle)
+                                                                    downloadState = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                                        OfflineDownloads.contentDownloadState(context, anime.id)
+                                                                    } ?: "En file"
+                                                                }
+                                                            }
+                                                        }
                                                     },
-                                                    onDismiss = { showDownloadDialog = false }
+                                                    onDismiss = { showDownloadDialog = false; downloadEpisode = null }
                                                 )
                                             }
                                         }
                                     }
                                 }
-                                if (!launching && (detailLoading || streamLoading)) item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = Color.White) }
-                                if (detailError.isNotBlank()) item { Text(detailError, color = Color(0xFFFFB4AB)); Action("Réessayer") { if (detailLoading || anime.episodes.isEmpty() && anime.tag != "Film") openDetails(anime) else resolve(true, true) } }
-                                if (anime.tag != "Film" && anime.episodes.isNotEmpty()) item {
-                                    EpisodePicker(anime, library, episode, onSelect = { chosen -> episode = chosen; sources = emptyList(); detailError = ""; resolve(true, target = chosen) })
+                                if (detailError.startsWith("Pas de ")) item { Text(detailError, color = Muted, fontSize = 13.sp) }
+                                else if (detailError.isNotBlank()) item { Text(detailError, color = Color(0xFFFFB4AB)); Action("Réessayer") { if (detailLoading || anime.episodes.isEmpty() && anime.tag != "Film") openDetails(anime) else resolve(true, true) } }
+                                // Episodes still loading: a skeleton of the list, not one episode growing into fifty.
+                                if (anime.tag != "Film" && detailLoading && anime.episodes.size <= 1) item(key = "detail:episodes-skeleton") { ButtonsSkeleton(4) }
+                                else if (anime.tag != "Film" && anime.episodes.isNotEmpty()) item {
+                                    EpisodePicker(anime, library, episode,
+                                        onSelect = { chosen -> episode = chosen; sources = emptyList(); detailError = ""; resolve(true, target = chosen) },
+                                        onChoose = { chosen ->
+                                            if (episode?.id != chosen.id || sources.isEmpty()) {
+                                                episode = chosen; sources = emptyList(); detailError = ""
+                                                resolve(false, refresh = true, target = chosen)
+                                            }
+                                        },
+                                        onDownload = { chosen ->
+                                            if (PlaybackPrefs.autoDownloadSource(context)) autoDownload(listOf(chosen))
+                                            else {
+                                                downloadEpisode = chosen
+                                                resolve(false, target = chosen)
+                                                showDownloadDialog = true
+                                            }
+                                        },
+                                        onDownloadSeason = { number ->
+                                            autoDownload(anime.episodes.filter { it.seasonNumber == number }.distinctBy { it.number }.sortedBy { it.number })
+                                        },
+                                        downloaded = downloadedEpisodes
+                                    )
+                                    if (seasonDownload.isNotBlank()) Text(seasonDownload, color = Muted, fontSize = 13.sp)
                                 }
                                 item {
-                                    Text("Versions et serveurs", style = MaterialTheme.typography.titleLarge)
-                                    Text("Les serveurs disponibles sont classés par qualité. Vous gardez le choix.", color = Muted, modifier = Modifier.padding(vertical = 8.dp))
-                                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Action("↻ Sources", enabled = !streamLoading && !detailLoading) { resolve(false, true) }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text("Versions et serveurs" + (episode?.takeIf { anime.tag == "Série" }
+                                            ?.let { " · S${it.seasonNumber}E${it.number}" } ?: ""), style = MaterialTheme.typography.titleLarge,
+                                            modifier = Modifier.weight(1f))
+                                        Action(if (streamLoading) "Recherche…" else if (sources.isEmpty()) "Chercher" else "↻ Actualiser",
+                                            enabled = !streamLoading) { resolve(false, true) }
                                     }
                                 }
-                                items(sources) { video ->
-                                    Action(sourceLabel(video, language), Modifier.fillMaxWidth()) { startPlayback(video) }
+                                if (sources.isEmpty() && streamLoading && !launching) item(key = "detail:sources-skeleton") { ButtonsSkeleton(3) }
+                                items(sources, key = { video -> "${video.provider}|${video.url}|${video.fileIndex}|${video.language}" }) { video ->
+                                    Action(sourceLabel(video, language, anime.displayTitle(language) +
+                                        (episode?.takeIf { anime.tag == "Série" }?.let { " S${it.seasonNumber}E${it.number}" } ?: "")),
+                                        Modifier.fillMaxWidth()) { startPlayback(video) }
+                                }
+                                // Similar titles on request (no cost until asked): saga, director, lead actor, "same spirit".
+                                // Shown once a server is listed (not under the source skeletons); with the remote, focus stays put.
+                                if (!anime.isLiveContent() && tmdbToken().isNotBlank() && (sources.isNotEmpty() || !streamLoading || similar != null)) {
+                                    when (val state = similar) {
+                                        null -> item(key = "detail:similar-button") {
+                                            SimilarTitlesButton(Modifier.padding(top = 8.dp)) {
+                                                similar = emptyList(); similarLoading = true
+                                                scope.launch {
+                                                    similar = runCatching { SimilarTitles(context).rows(anime) }.getOrDefault(emptyList())
+                                                        .also { rows -> if (rows.isNotEmpty()) DetailMemory.similar[anime.id] = rows }
+                                                    similarLoading = false
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            if (similarLoading) {
+                                                item(key = "detail:similar-skeleton1") { ThemeRowSkeleton("Titres similaires") }
+                                                item(key = "detail:similar-skeleton2") { ThemeRowSkeleton() }
+                                            } else if (state.isEmpty()) item(key = "detail:similar-none") {
+                                                Text("Aucun titre similaire trouvé.", color = Muted, fontSize = 13.sp)
+                                            }
+                                            state.forEach { row ->
+                                                item(key = "detail:similar:${row.title}") {
+                                                    ThemeCarousel(row, onOpen = { openFromDetail(it) }, onMore = { similarGrid = row }, showMore = row.more != null)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                         Page.FAVORITES -> {
                             if (showWatched) {
                                 val watched = remember(history) { library.completedContent() }
-                                SectionTitle("Contenu visionné", "Films terminés et séries dont tous les épisodes connus ont été vus.")
-                                Action("← Ma liste") { showWatched = false }
+                                // Same place and arrow as on Reprendre and Sources: above the title.
+                                Action("‹ Ma liste") { showWatched = false }
+                                SectionTitle("Contenu visionné")
                                 if (watched.isEmpty()) EmptyState("Aucun contenu terminé", "Les films et séries terminés apparaîtront ici.")
                                 LazyVerticalGrid(GridCells.Adaptive(if (compactPosters) 125.dp else 175.dp), Modifier.weight(1f),
                                     horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                                     items(watched, key = { cardKey(it) }) { anime -> PosterCard(anime) { openDetails(anime) } }
                                 }
                             } else {
-                                SectionTitle("Ma liste", "Vos films et séries, à retrouver quand vous voulez.")
-                                Action("Contenu visionné") { showWatched = true }
+                                // Title on the left, Reprendre and Contenu visionné on the right.
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.weight(1f)) { SectionTitle("Ma liste") }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Action(if (history.isEmpty()) "Reprendre" else "Reprendre · ${history.size}", primary = history.isNotEmpty()) { navigate(Page.HISTORY) }
+                                        Action("Contenu visionné") { showWatched = true }
+                                    }
+                                }
                                 if (favorites.isEmpty()) EmptyState("Votre collection commence ici", "Ouvrez une fiche puis sélectionnez « + Ma liste ».")
                                 LazyVerticalGrid(GridCells.Adaptive(if (compactPosters) 125.dp else 175.dp), Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) { items(favorites) { anime ->
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1298,16 +1955,25 @@ private fun TvSamaApp() {
                             }
                         }
                         Page.HISTORY -> {
-                            SectionTitle("Reprendre", "Retrouvez votre épisode et votre position de lecture.")
+                            LaunchedEffect(history.size) {
+                                ResumeBackdrops.fill(context, history.map { it.anime }) { key, url -> resumeBackdrops[key] = url }
+                            }
+                            Action("‹ Ma liste") { navigate(Page.FAVORITES) }
+                            SectionTitle("Reprendre")
                             if (history.isEmpty()) EmptyState("Rien en cours pour le moment", "Vos lectures apparaîtront ici automatiquement.")
-                            LazyVerticalGrid(if (wide) GridCells.Adaptive(230.dp) else GridCells.Fixed(2), Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                            // Large cards, like the posters elsewhere: four or five per row on a TV.
+                            LazyVerticalGrid(if (wide) GridCells.Adaptive(290.dp) else GridCells.Fixed(2), Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(22.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                                 items(history, key = { cardKey(it.anime) }) { entry ->
-                                    ResumeCard(entry, modifier = Modifier.fillMaxWidth(), onRemove = { library.hideResume(entry.anime); history = playableHistory(library.continuing()) }) { openDetails(entry.anime, entry.episodeId) }
+                                    ResumeCard(entry, modifier = Modifier.fillMaxWidth(), large = wide,
+                                        backdrop = resumeBackdrops[ResumeBackdrops.key(entry.anime)] ?: ResumeBackdrops.known(context, entry.anime), onRemove = { library.hideResume(entry.anime); history = playableHistory(library.continuing()) }) { openDetails(entry.anime, entry.episodeId) }
                                 }
                             }
                         }
-                        Page.TV, Page.LIVE -> key(page) { LiveScreen(tvOnly = page == Page.TV, modifier = Modifier.fillMaxWidth().weight(1f)) { event, videos ->
+                        Page.TV, Page.LIVE -> Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                          // TV and live sport in one place, two tabs.
+                          SegmentedTabs(listOf("Chaînes TV", "Sport en direct"), if (page == Page.TV) 0 else 1) { navigate(if (it == 0) Page.TV else Page.LIVE) }
+                          key(page) { LiveScreen(tvOnly = page == Page.TV, modifier = Modifier.fillMaxWidth().weight(1f)) { event, videos ->
                             retryPlayback = {
                                 resolveJob?.cancel()
                                 launching = true
@@ -1327,14 +1993,15 @@ private fun TvSamaApp() {
                             }
                             selected = Anime(event.title, "Direct", emptyList(), id = event.url, provider = if (FrenchLiveTv.owns(event.url)) "TVradioZap" else "Streamed")
                             episode = null; sources = videos; source = videos.first(); returnPage = page; page = Page.PLAYER
-                        } }
+                        } } }
                         Page.SOURCES -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            SectionTitle("Vos sources", "Catalogues intégrés et accès aux sites encore non intégrés.")
+                            Action("‹ Réglages") { navigate(Page.SETTINGS) }
+                            SectionTitle("Sources")
                             Action(if (refreshingSources) "Actualisation…" else "↻ Actualiser adresses et catalogues", enabled = !refreshingSources && verifyingSource == null) { refreshSources() }
                             Action("Tester les lecteurs des sources activées", enabled = !refreshingSources && verifyingSource == null) { verifyMedia(null) }
-                            if (refreshingSources) { LinearProgressIndicator(Modifier.fillMaxWidth()); Action("Annuler") { refreshJob?.cancel(); refreshingSources = false } }
+                            if (refreshingSources) { BusyBar(Modifier.fillMaxWidth()); Action("Annuler") { refreshJob?.cancel(); refreshingSources = false } }
                             if (verifyingSource != null) {
-                                Text("Recherche d’un lecteur sur $verifyingSource… La lecture sera confirmée après lancement.", color = Muted)
+                                Text("Test de $verifyingSource…", color = Muted)
                                 Action("Annuler le test") { verifySourceJob?.cancel() }
                             }
                             providerNames.forEach { name ->
@@ -1345,7 +2012,7 @@ private fun TvSamaApp() {
                                         val state = manager.sourceHealth()[name]
                                         val verified = enabled && state?.startsWith("✓") == true
                                         Text(name, fontWeight = FontWeight.SemiBold, color = if (verified) SourceGreen else Color.White)
-                                        Text(if (!enabled) "Désactivée" else state ?: if (name == "Vidrift") "○ Lecteur officiel intégré · langue et lecture à confirmer" else if (external != null) "○ Site web uniquement · pas de lecteur intégré" else "○ Pas encore testée · choisissez « Tester un lecteur »",
+                                        Text(if (!enabled) "Désactivée" else state ?: if (name == "Vidrift") "○ Lecteur officiel intégré · vérifié au lancement" else if (external != null) "○ Site web uniquement · pas de lecteur intégré" else "○ Pas encore testée · choisissez « Tester un lecteur »",
                                             color = when {
                                                 !enabled -> Muted
                                                 state?.startsWith("✕") == true -> Coral
@@ -1354,22 +2021,17 @@ private fun TvSamaApp() {
                                                 else -> Muted
                                             },
                                             fontWeight = FontWeight.SemiBold)
-                                        Text(manager.accessUrl(name).orEmpty(), color = Muted, fontSize = 12.sp, maxLines = 2)
+                                        SourceAddressLines(name, providerRevision)
                                         external?.let {
                                             Text(it.limitation, color = Muted, fontSize = 12.sp, maxLines = 2)
                                         }
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Action(if (enabled) "Activé" else "Désactivé", selected = enabled) { manager.setProviderEnabled(name, !enabled); unavailableSources = unavailableSources.filter(manager::isProviderEnabled); providerRevision++; generation++ }
-                                        manager.accessUrl(name)?.let { url -> 
-                                    val needsValidation = name in setOf("FRAnime", "AnimeKO", "Anime-Sama", "Animes-Sama")
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Action(if (name == "Vidrift") "À propos" else if (external != null) "Catalogue web" else "Accès") { sourceAccessRetry = null; sourceAccess = name to url }
-                                        if (needsValidation) {
-                                            Action("Valider Captcha", primary = false) { sourceAccessRetry = null; sourceAccess = name to url }
-                                        }
-                                    }
-                                }
+                                        // Addresses: use the one found, open the site (validation, web catalogue), or type one's own.
+                                        SourceAddressActions(name, providerRevision,
+                                            openLabel = if (name == "Vidrift") "À propos" else if (external != null) "Catalogue web" else "Ouvrir le site",
+                                            onChanged = { providerRevision++; generation++ }) { url -> sourceAccessRetry = null; sourceAccess = name to url }
                                         if (external == null && enabled) Action(if (verifyingSource == name) "Test du lecteur…" else "Tester un lecteur",
                                             enabled = verifyingSource == null && !refreshingSources) { verifyMedia(name) }
                                     }
@@ -1380,26 +2042,32 @@ private fun TvSamaApp() {
                             PersonalSources { custom -> selected = Anime(custom.name, "Flux personnel", emptyList(), id = custom.url); episode = null; source = custom; sources = listOf(custom); page = Page.PLAYER }
                             Spacer(Modifier.height(24.dp))
                         }
-                        Page.SETTINGS -> TvSettings(language, { language = it; library.setLanguage(it) }, autoplay, { autoplay = it; library.setAutoplay(it) },
+                        Page.SETTINGS -> TvSettings(preferredLanguage, { preferredLanguage = it; language = it; switchedFrom = null; library.setLanguage(it) }, autoplay, { autoplay = it; library.setAutoplay(it) },
                             historyBackup,
                             { library.clearHistory(); history = playableHistory(library.continuing()); recommendationHistory = library.history(); historyBackup = library.hasHistoryBackup() },
-                            { library.restoreHistory(); history = playableHistory(library.continuing()); recommendationHistory = library.history(); historyBackup = library.hasHistoryBackup() })
-                        Page.DOWNLOADS -> fr.nekotv.downloads.DownloadsScreen(context)
+                            { library.restoreHistory(); history = playableHistory(library.continuing()); recommendationHistory = library.history(); historyBackup = library.hasHistoryBackup() },
+                            onOpenSources = { navigate(Page.SOURCES) })
+                        Page.DOWNLOADS -> fr.nekotv.downloads.DownloadsScreen(context, onPlayDownloaded = ::playDownloaded)
+                        Page.MIX -> Box(Modifier.fillMaxWidth().weight(1f)) { MixPage(themedCatalog, taste, wide, discoveryCards, cardModifier = { cardModifier(it) }) { openDetails(it) } }
                         else -> Unit
                     }
                 }
-                if (wide && menuExpanded) Column(Modifier.align(Alignment.CenterStart).width(220.dp).fillMaxHeight()
-                    .background(Ink).border(width = 1.dp, color = Line).onFocusChanged {
-                        if (it.hasFocus) menuHadFocus = true else if (menuHadFocus) { menuExpanded = false; menuHadFocus = false }
-                    }.focusGroup().padding(start = 24.dp, end = 18.dp, top = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Brand()
-                    Spacer(Modifier.height(26.dp))
-                    Page.entries.filter { it != Page.DETAIL && it != Page.PLAYER && it != Page.SEARCH && (it != Page.REMOTE || pairedHost != null) }.forEachIndexed { index, destination ->
-                        Action(destination.label, Modifier.fillMaxWidth().then(if (index == 0) Modifier.focusRequester(menuFocus) else Modifier), selected = page == destination) { navigate(destination); menuExpanded = false }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text("LE CINÉMA, CHEZ VOUS.", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 24.dp))
+                if (wide && menuExpanded) {
+                    // The page dims behind the panel; a tap outside closes it (not focusable: the remote stays in the menu).
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .55f))
+                        .pointerInput(Unit) { detectTapGestures { menuExpanded = false } })
+                    NavSidePanel(page, pairedHost != null, menuFocus,
+                        Modifier.align(Alignment.CenterStart).width(264.dp).fillMaxHeight().background(Ink)
+                            .drawBehind { drawLine(Line, androidx.compose.ui.geometry.Offset(size.width, 0f), androidx.compose.ui.geometry.Offset(size.width, size.height), 1.dp.toPx()) }
+                            .onFocusChanged {
+                                if (it.hasFocus) menuHadFocus = true else if (menuHadFocus) { menuExpanded = false; menuHadFocus = false }
+                            }.focusGroup().verticalScroll(rememberScrollState()),
+                        header = {
+                            Column {
+                                Brand()
+                                Text("Made by Leon <3", color = Color(0xFFFF79B9), fontSize = 10.sp, maxLines = 1)
+                            }
+                        }) { navigate(it); menuExpanded = false }
                 }
             }
         }
@@ -1410,7 +2078,7 @@ private fun TvSamaApp() {
 @Composable
 private fun Brand(compact: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(painterResource(R.drawable.tvsama_witch), contentDescription = null, tint = Color.Unspecified,
+        Icon(painterResource(R.drawable.tvsama_brand), contentDescription = null, tint = Color.Unspecified,
             modifier = Modifier.size(if (compact) 34.dp else 44.dp))
         Text("TvSama", fontWeight = FontWeight.Black, fontSize = if (compact) 20.sp else 25.sp,
             color = Color.White, maxLines = 1)
@@ -1492,7 +2160,11 @@ private fun Hero(anime: Anime, wide: Boolean, active: Boolean = true, onClick: (
 }
 
 @Composable
-private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode?, onSelect: (Episode) -> Unit, reverseLayout: Boolean = false) {
+private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode?, onSelect: (Episode) -> Unit,
+    onChoose: (Episode) -> Unit,
+    onDownload: ((Episode) -> Unit)? = null, onDownloadSeason: ((Int) -> Unit)? = null, reverseLayout: Boolean = false,
+    /** "season|number" → "✓" when saved, or a short progress text. */
+    downloaded: Map<String, String> = emptyMap()) {
     val episodes = anime.episodes
     val fallbackPoster = anime.poster
     val visibleEpisodes = episodes.distinctBy { "${it.seasonNumber}|${it.number}" }
@@ -1501,23 +2173,46 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
     val listState = rememberLazyListState()
     val seasonEntries = visibleEpisodes.filter { it.seasonNumber == season }.sortedBy { it.number }
     LaunchedEffect(season, selected?.id) {
-        val index = seasonEntries.indexOfFirst { it.number == selected?.number }
-        if (index >= 0) listState.scrollToItem(index)
+        // Another season opens on its first episode; the playing season on the current one.
+        val index = if (selected?.seasonNumber == season) seasonEntries.indexOfFirst { it.number == selected?.number } else 0
+        listState.scrollToItem(index.coerceAtLeast(0))
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Épisodes", style = MaterialTheme.typography.titleLarge)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(seasons) { number -> Action(if (number == 0) "Épisodes spéciaux" else "Saison $number", selected = season == number) { season = number } } }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(seasons, key = { it }) { number -> Action(if (number == 0) "Épisodes spéciaux" else "Saison $number", selected = season == number) { season = number } } }
+            val current = season
+            if (onDownloadSeason != null && current != null) Action(if (current == 0) "↓ Tous les spéciaux" else "↓ Toute la saison $current") { onDownloadSeason(current) }
+        }
         LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), reverseLayout = reverseLayout) {
-            items(seasonEntries) { entry ->
-                Column(Modifier.width(225.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            items(seasonEntries, key = { "${it.seasonNumber}|${it.number}" }) { entry ->
+                var focused by remember(entry.id) { mutableStateOf(false) }
+                Column(Modifier.width(260.dp).clip(RoundedCornerShape(8.dp))
+                    .onFocusChanged { focused = it.isFocused }
+                    .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else if (selected?.id == entry.id) Accent else Line, RoundedCornerShape(8.dp))
+                    .onPreviewKeyEvent { event ->
+                        if (focused && event.key in listOf(Key.DirectionCenter, Key.Enter)) {
+                            if (event.type == KeyEventType.KeyUp) onSelect(entry)
+                            true
+                        } else false
+                    }
+                    .clickable { onChoose(entry) }.padding(4.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Box(Modifier.fillMaxWidth().height(120.dp)) {
                         Artwork(entry.poster.ifBlank { fallbackPoster }, entry.title, Modifier.fillMaxSize())
                     }
                     Text(if (entry.seasonNumber == 0) "Spécial ${entry.number}" else "S${entry.seasonNumber} · Épisode ${entry.number}", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(episodeDisplayTitle(entry), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val progress = library.fraction(anime, entry)
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = Accent)
-                    Action("▶ Regarder", Modifier.fillMaxWidth(), selected = selected?.id == entry.id) { onSelect(entry) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Action("▶ Voir", modifier = Modifier.weight(1f), selected = selected?.id == entry.id) { onSelect(entry) }
+                        if (onDownload != null) {
+                            val saved = downloaded["${entry.seasonNumber}|${entry.number}"]
+                            Action(saved ?: "↓", modifier = Modifier.width(if (saved == null || saved == "✓") 48.dp else 72.dp).semantics {
+                                contentDescription = if (saved == "✓") "Téléchargé" else "Télécharger ${entry.title}"
+                            }, selected = saved == "✓") { if (saved == null) onDownload(entry) }
+                        }
+                    }
                 }
             }
         }
@@ -1554,3 +2249,34 @@ private fun PersonalSources(onPlay: (VideoSource) -> Unit) {
         else { entries = entries + "${name.trim()}|${url.trim()}"; prefs.edit().putString("items", entries.joinToString("\n")).apply(); showAdd = false; name = ""; url = ""; error = "" }
     }) { Text("Ajouter") } }, dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Annuler") } })
 }
+
+/** Home poster windows: enough for the first screens, then 24 more each time the end nears. */
+internal const val HOME_FIRST_WINDOW = 30
+internal fun homeFirstWindow(lowResource: Boolean) = if (lowResource) 18 else HOME_FIRST_WINDOW
+internal const val HOME_NEXT_WINDOW = 24
+
+/** Downloaded copies play from Téléchargements; they never enter « Reprendre ». */
+internal fun isOfflineCopy(anime: Anime) = anime.provider == "Téléchargement"
+
+internal fun downloadTitleFor(anime: Anime, episode: Episode?, language: String) =
+    anime.displayTitle(language) + (episode?.let { " · S${it.seasonNumber}E${it.number} ${it.title}" } ?: "")
+
+internal fun downloadMetaFor(anime: Anime, episode: Episode?, language: String) =
+    DownloadMeta(anime.displayTitle(language), anime.poster.ifBlank { anime.banner }, episode?.seasonNumber ?: 0, episode?.number ?: 0)
+
+private val versionSuffix = Regex("""(?i)[\s·\-–(\[]*\b(VOSTFR|VOST|VF|VO|MULTI)\b[)\]]*\s*$""")
+
+/**
+ * Episode title without the version some catalogues glue to it ("Épisode 4 VOSTFR"): the version
+ * actually played is chosen on the page and may differ. A bare "Épisode N" stays as is.
+ */
+internal fun episodeDisplayTitle(episode: Episode): String {
+    var title = episode.title.trim()
+    while (versionSuffix.containsMatchIn(title)) title = title.replace(versionSuffix, "").trim()
+    // "Series name - 01 VOSTFR - 01" is a file name, not a title.
+    if (fileNumberTitle.containsMatchIn(title)) return "Épisode ${episode.number}"
+    return title.ifBlank { "Épisode ${episode.number}" }
+}
+private val fileNumberTitle = Regex("(?i)\\s-\\s*\\d{1,3}\\s*(?:vostfr|vf)\\s*-\\s*\\d{1,3}$")
+
+internal const val DISCOVER_TITLE = "À découvrir"

@@ -5,6 +5,14 @@ import org.junit.Test
 
 class HomeAndSeasonPatchTest {
 
+    @Test fun browseLoadsEveryProviderBeforeTheirSecondPage() {
+        assertEquals(0 to 1, browseProviderPage(13, 1))
+        assertEquals(6 to 1, browseProviderPage(13, 2))
+        assertEquals(12 to 1, browseProviderPage(13, 3))
+        assertEquals(0 to 2, browseProviderPage(13, 4))
+        assertEquals(0 to 1, browseProviderPage(0, 1))
+    }
+
     @Test
     fun seasonsInAnimationAndSeriesMergeIntoParentWithoutLeakingStandaloneCards() {
         val items = listOf(
@@ -51,6 +59,13 @@ class HomeAndSeasonPatchTest {
 
         val variants = TitleAliases.variants("saiku")
         assertTrue(variants.any { it.contains("Saiki", true) })
+    }
+
+    @Test fun fuzzyTitleAliasDoesNotTurnSailorMoonIntoMario() {
+        val unrelated = Anime("Bishoujo Senshi Sailor Moon SuperS", "Série", emptyList(), "sailor")
+        val movie = Anime("Super Mario Galaxy - Il film", "Film", emptyList(), "mario")
+        assertFalse(isCatalogueMatch(unrelated, "Super Mario Galaxy"))
+        assertTrue(isCatalogueMatch(movie, "Super Mario Galaxy"))
     }
 
     @Test

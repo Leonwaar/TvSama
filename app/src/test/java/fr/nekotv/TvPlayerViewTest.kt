@@ -14,17 +14,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class TvPlayerViewTest {
-    @Test fun hiddenControlsRevealOnFirstOkWithoutPausingAndIgnoreKeyRepeat() {
+    @Test fun remoteOkTogglesPauseAtOnceAndIgnoresKeyRepeat() {
         val context = RuntimeEnvironment.getApplication()
         val player = ExoPlayer.Builder(context).build()
         try {
+            player.setMediaItem(MediaItem.fromUri("https://media.example/video.mp4")); player.prepare()
             val view = TvPlayerView(context).apply { this.player = player }
             player.play(); view.hideController()
             view.dispatchKeyEvent(KeyEvent(1000, 1000, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0))
-            assertTrue("The first OK must only reveal the controls", player.playWhenReady)
+            assertFalse("OK must pause immediately, controls hidden or not", player.playWhenReady)
             view.dispatchKeyEvent(KeyEvent(1000, 1500, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 3))
             view.dispatchKeyEvent(KeyEvent(1000, 1600, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0))
-            assertTrue("Holding OK must not pause either", player.playWhenReady)
+            assertFalse("Holding OK must not toggle twice", player.playWhenReady)
+            view.dispatchKeyEvent(KeyEvent(2000, 2000, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+            view.dispatchKeyEvent(KeyEvent(2000, 2100, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+            assertTrue("A second OK resumes", player.playWhenReady)
         } finally { player.release() }
     }
     @Test fun horizontalTapSeeksFifteenSecondsAndHoldAcceleratesWithoutPausing() {
@@ -79,5 +83,20 @@ class TvPlayerViewTest {
         assertTrue(bounds.right <= 1000f)
         assertEquals(20f, bounds.centerY(), 0.01f)
         assertEquals(4f * context.resources.displayMetrics.density, bounds.height(), 0.01f)
+    }
+
+    @Test fun seekAmountsSitInTheMiddleOfTheirCircle() {
+        val context = RuntimeEnvironment.getApplication()
+        val view = android.view.LayoutInflater.from(context).inflate(R.layout.tvsama_player_view, null) as TvPlayerView
+        view.centerSeekAmounts()
+        val spec = android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY)
+        view.measure(spec, spec); view.layout(0, 0, 1000, 1000)
+        for (id in listOf(androidx.media3.ui.R.id.exo_rew_with_amount, androidx.media3.ui.R.id.exo_ffwd_with_amount)) {
+            val button = view.findViewById<android.widget.TextView>(id)
+            assertEquals(android.view.Gravity.CENTER, button.gravity)
+            val size = button.layoutParams.height
+            val middle = (button.paddingTop + size - button.paddingBottom) / 2f
+            assertEquals("centre of the circle", size * 13 / 24f, middle, 1f)
+        }
     }
 }

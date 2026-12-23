@@ -118,3 +118,52 @@ private fun parseSegment(data: JSONObject): IntroSegment? {
     val end = millis("end")
     return if (start != null && end != null && end > start) IntroSegment(start, end) else null
 }
+
+/**
+ * Skip timecodes saved next to a download, so "Passer l'intro" still works without a network.
+ * One small JSON file per download job, removed with the download.
+ */
+internal object OfflineSegments {
+    private fun file(context: android.content.Context, jobId: String): java.io.File {
+        val name = java.security.MessageDigest.getInstance("SHA-256").digest(jobId.toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(32)
+        return java.io.File(java.io.File(context.filesDir, "offline_segments"), "$name.json")
+    }
+
+    internal fun encode(segments: EpisodeSegments): String {
+        fun range(value: IntroSegment?) = value?.let { JSONObject().put("start", it.start).put("end", it.end) }
+        val extra = org.json.JSONArray()
+        segments.additional.forEach { part ->
+            extra.put(JSONObject().put("label", part.label).put("start", part.range.start)
+                .put("end", part.range.end).put("ending", part.ending))
+        }
+        return JSONObject().putOpt("intro", range(segments.intro)).putOpt("outro", range(segments.outro))
+            .putOpt("postCredits", range(segments.postCredits)).put("additional", extra).toString()
+    }
+
+    internal fun decode(text: String): EpisodeSegments? = runCatching {
+        val data = JSONObject(text)
+        fun range(name: String) = data.optJSONObject(name)?.let { value ->
+            IntroSegment(value.getLong("start"), value.getLong("end")).takeIf { it.end > it.start && it.start >= 0 }
+        }
+        val extra = data.optJSONArray("additional")
+        val additional = (0 until (extra?.length() ?: 0)).mapNotNull { index ->
+            extra!!.optJSONObject(index)?.let { part ->
+                val start = part.optLong("start", -1); val end = part.optLong("end", -1)
+                if (start >= 0 && end > start) SkipSegment(part.optString("label"), IntroSegment(start, end), part.optBoolean("ending")) else null
+            }
+        }
+        EpisodeSegments(range("intro"), range("outro"), additional, range("postCredits"))
+    }.getOrNull()
+
+    /** False when there is nothing useful to keep (service down or unknown episode). */
+    fun save(context: android.content.Context, jobId: String, segments: EpisodeSegments): Boolean {
+        if (segments.intro == null && segments.outro == null && segments.additional.isEmpty() && segments.postCredits == null) return false
+        return runCatching { file(context, jobId).apply { parentFile?.mkdirs() }.writeText(encode(segments)) }.isSuccess
+    }
+
+    fun load(context: android.content.Context, jobId: String): EpisodeSegments? =
+        runCatching { file(context, jobId).takeIf { it.isFile }?.readText()?.let(::decode) }.getOrNull()
+
+    fun remove(context: android.content.Context, jobId: String) { runCatching { file(context, jobId).delete() } }
+}

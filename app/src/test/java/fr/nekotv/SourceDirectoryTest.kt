@@ -10,6 +10,39 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = android.app.Application::class)
 class SourceDirectoryTest {
+    @Test fun animeReaderServerParsersAcceptAndroidCompatiblePatterns() {
+        fun parsedServers(provider: Any, page: org.jsoup.nodes.Document): List<com.streamflixreborn.streamflix.models.Video.Server> {
+            val method = provider.javaClass.methods.first { it.name.startsWith("servers") &&
+                it.parameterTypes.contentEquals(arrayOf(org.jsoup.nodes.Document::class.java)) }
+            @Suppress("UNCHECKED_CAST")
+            return method.invoke(provider, page) as List<com.streamflixreborn.streamflix.models.Video.Server>
+        }
+        val voirPage = Jsoup.parse("""<script>var thisChapterSources = {"VOSTFR":"<iframe src='https://video.example/saiki'></iframe>"};</script>""",
+            "https://voir-anime.to/episode/saiki-1-vostfr/")
+        assertEquals("https://video.example/saiki",
+            parsedServers(com.streamflixreborn.streamflix.providers.VoirAnimeProvider, voirPage).single().src)
+
+        val flight = """{"episode":{"title":"Saiki VOSTFR","url":"https://video.example/saiki"},"anime":{}}"""
+        val nextPayload = com.google.gson.JsonArray().apply { add(1); add(flight) }
+        val fluneoPage = Jsoup.parse("<script>self.__next_f.push($nextPayload)</script>",
+            "https://myfluneo.eu/anime/saiki/saison-1/episode-1")
+        assertEquals("https://video.example/saiki",
+            parsedServers(com.streamflixreborn.streamflix.providers.MyFluneoProvider, fluneoPage).single().src)
+    }
+
+    @Test fun animeSamaSavedAddressAndEpisodeLinksMoveToNewDomain() {
+        val addresses = com.streamflixreborn.streamflix.utils.SourceAddresses
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication()
+            .getSharedPreferences("anime_sama_address_test", 0)
+        prefs.edit().clear().putString("provider:Anime-Sama", "https://anime-sama.to/").commit()
+        addresses.testPreferences = prefs
+        try {
+            assertEquals("https://anime-sama.tv/", addresses.current("Anime-Sama", "https://anime-sama.tv/"))
+            assertEquals("https://anime-sama.tv/catalogue/saiki-kusuo/saison2/vostfr/",
+                addresses.rewrite("https://anime-sama.to/catalogue/saiki-kusuo/saison2/vostfr/"))
+        } finally { addresses.testPreferences = null }
+    }
+
     @Test fun wikiCandidatesComeOnlyFromTheNamedFrenchStreamingEntries() {
         val document = Jsoup.parse("""<h2>English</h2><h3>Streaming</h3><ul><li><a href="https://wrong.example/">flemmix</a></li></ul>
             <h2>French / Français</h2><h3>Downloading</h3><ul><li><a href="https://wrong.example/">flemmix</a></li></ul>
@@ -52,5 +85,24 @@ class SourceDirectoryTest {
         assertFalse(reportedDirectoryStatus("unknown").contains("Hors ligne"))
         listOf("http://site.example/", "https://user:secret@site.example/", "https://192.168.1.1/", "https://[::1]/", "https://device.local/", "javascript:alert(1)")
             .forEach { assertNull(it, safeDirectoryAddress(it)) }
+    }
+
+    @org.junit.Test fun aRefusingDirectoryIsLeftAloneForHours() {
+        SourceDirectory.resetPrimaryBackoff()
+        SourceDirectory.primaryRefused(404, now = 1_000L)
+        org.junit.Assert.assertFalse(SourceDirectory.primaryResting(now = 2_000L))
+        SourceDirectory.primaryRefused(429, now = 1_000L)
+        org.junit.Assert.assertTrue(SourceDirectory.primaryResting(now = 1_000L + SourceDirectory.PRIMARY_BACKOFF_MS - 1))
+        org.junit.Assert.assertFalse(SourceDirectory.primaryResting(now = 1_000L + SourceDirectory.PRIMARY_BACKOFF_MS))
+        SourceDirectory.resetPrimaryBackoff()
+    }
+
+    @org.junit.Test fun theLastKnownDirectoryAddressesServeWhileItRefuses() {
+        val known = listOf(DirectorySource("Wiflix", "wiflix", "https://flemmix.new/", "active"))
+        org.junit.Assert.assertEquals(known, SourceDirectory.fallbackEntries(known))
+        val snapshot = SourceDirectory.fallbackEntries(emptyList())
+        org.junit.Assert.assertTrue(snapshot.size >= 10)
+        org.junit.Assert.assertTrue(snapshot.all { it.url.startsWith("https://") && it.status == "active" })
+        org.junit.Assert.assertTrue(snapshot.any { it.slug == "wiflix" } && snapshot.any { it.slug == "voir-drama" })
     }
 }

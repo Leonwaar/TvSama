@@ -19,6 +19,12 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 abstract class Extractor {
+    open val name: String get() = javaClass.simpleName
+    open val mainUrl: String get() = ""
+    open val aliasUrls: List<String> get() = emptyList()
+    open val rotatingDomain: List<Regex> get() = emptyList()
+    protected open var referer: String = ""
+
     abstract suspend fun extract(link: String): Video
 
     companion object {
@@ -26,11 +32,142 @@ abstract class Extractor {
             if (link.endsWith(".m3u8", true) || link.endsWith(".mpd", true) || link.endsWith(".mp4", true)) {
                 return Video(source = link)
             }
-            throw IllegalStateException("Extracteur natif indisponible pour $link")
+            val extractor = find(link)
+                ?: throw IllegalStateException("Extracteur natif indisponible pour $link")
+            return extractor.extract(link)
+        }
+
+        /** Every native extractor shipped with the library. Built lazily, one failing
+         *  constructor never disables the others. */
+        private val registry: List<Extractor> by lazy {
+            listOf<() -> Extractor>(
+                { DoodLaExtractor() },
+                { DoodLaExtractor.DoodLiExtractor() },
+                { DoodLaExtractor.DoodExtractor() },
+                { ApiVoirFilmExtractor() },
+                { ChillxExtractor() },
+                { ChillxExtractor.JeanExtractor() },
+                { ChillxExtractor.MoviesapiExtractor() },
+                { AmazonDriveExtractor() },
+                { BigWarpExtractor() },
+                { CloseloadExtractor() },
+                { LamovieExtractor() },
+                { EinschaltenExtractor() },
+                { DailymotionExtractor() },
+                { GxPlayerExtractor() },
+                { FilemoonExtractor() },
+                { FsvidExtractor() },
+                { GoodstreamExtractor() },
+                { StreamSBExtractor() },
+                { Mp4UploadExtractor() },
+                { VkSpeedExtractor() },
+                { StreamlareExtractor() },
+                { NinjaStreamExtractor() },
+                { UchExtractor() },
+                { GoogleDriveExtractor() },
+                { LuluVdoExtractor() },
+                { NekostreamExtractor() },
+                { JKPlayerExtractor() },
+                { MixDropExtractor() },
+                { MoviesapiExtractor() },
+                { LoadXExtractor() },
+                { MagaSavorExtractor() },
+                { GuploadExtractor() },
+                { MailRuExtractor() },
+                { OkruExtractor() },
+                { MaxstreamExtractor() },
+                { PDrainExtractor() },
+                { RpmvidExtractor() },
+                { StreamtapeExtractor() },
+                { PrimeSrcExtractor() },
+                { OneuploadExtractor() },
+                { MyFileStorageExtractor() },
+                { NuuploadExtractor() },
+                { OnRegardeOuExtractor() },
+                { MoflixExtractor() },
+                { ShareCloudyExtractor() },
+                { PcloudExtractor() },
+                { StreamWishExtractor() },
+                { StreamWishExtractor.UqloadsXyz() },
+                { StreamWishExtractor.SwiftPlayersExtractor() },
+                { StreamWishExtractor.SwishExtractor() },
+                { StreamWishExtractor.HlswishExtractor() },
+                { StreamWishExtractor.PlayerwishExtractor() },
+                { UqloadExtractor() },
+                { UpzoneExtractor() },
+                { VideasyExtractor() },
+                { StreamhubExtractor() },
+                { SaveFilesExtractor() },
+                { RidooExtractor() },
+                { StreamixExtractor() },
+                { DroploadExtractor() },
+                { VidnestExtractor() },
+                { VeevExtractor() },
+                { PlusPomlaExtractor() },
+                { StreamrubyExtractor() },
+                { USTRExtractor() },
+                { VidPlyExtractor() },
+                { VidflixExtractor() },
+                { VoeExtractor() },
+                { VidLinkExtractor() },
+                { UpZurExtractor() },
+                { VidozaExtractor() },
+                { TwoEmbedExtractor() },
+                { VidMoLyExtractor() },
+                { VidMoLyExtractor.ToDomain() },
+                { VidHideExtractor() },
+                { HxfileExtractor() },
+                { StreamUpExtractor() },
+                { VidoraExtractor() },
+                { VidaraExtractor() },
+                { VidzeeExtractor() },
+                { MStreamDayExtractor() },
+                { VidzyExtractor() },
+                { VidsonicExtractor() },
+                { VidxGoExtractor() },
+                { VideoSibNetExtractor() },
+                { VidsrcRuExtractor() },
+                { VidsrcToExtractor() },
+                { SupervideoExtractor() },
+                { RabbitstreamExtractor() },
+                { RabbitstreamExtractor.MegacloudExtractor() },
+                { RabbitstreamExtractor.DokicloudExtractor() },
+                { RabbitstreamExtractor.PremiumEmbedingExtractor() },
+                { VidplayExtractor() },
+                { VidplayExtractor.MyCloud() },
+                { VidplayExtractor.VidplayOnline() },
+                { VidGuardExtractor() },
+                { VtubeExtractor() },
+                { YourUploadExtractor() },
+                { VidrockExtractor() },
+                { VidsrcNetExtractor() },
+                { ZillaExtractor() },
+                { VixSrcExtractor() },
+                { FrembedExtractor() },
+                { AfterDarkExtractor() },
+                { VixcloudExtractor() }
+            ).mapNotNull { runCatching { it() }.getOrNull() }
+        }
+
+        private fun hostOf(url: String): String = runCatching { java.net.URI(url.trim()).host.orEmpty() }
+            .getOrDefault("").lowercase().removePrefix("www.")
+
+        /** Second-level label: "vidmoly" for vidmoly.me / vidmoly.to (rotating TLDs). */
+        private fun label(host: String): String = host.split('.').let { if (it.size >= 2) it[it.size - 2] else host }
+
+        fun find(link: String): Extractor? {
+            val host = hostOf(link)
+            if (host.isBlank()) return null
+            fun hosts(e: Extractor) = (listOf(e.mainUrl) + e.aliasUrls).map(::hostOf).filter(String::isNotBlank)
+            registry.firstOrNull { e -> hosts(e).any { it == host || host.endsWith(".$it") } }?.let { return it }
+            val hostPath = host + runCatching { java.net.URI(link.trim()).rawPath.orEmpty() }.getOrDefault("")
+            registry.firstOrNull { e -> e.rotatingDomain.any { it.containsMatchIn(hostPath) } }?.let { return it }
+            val hostLabel = label(host)
+            if (hostLabel.length < 4) return null
+            return registry.firstOrNull { e -> hosts(e).any { label(it) == hostLabel } }
         }
     }
 }
-
 internal suspend fun runWebExtraction(
     context: Context,
     url: String,
@@ -91,42 +228,4 @@ internal suspend fun runWebExtraction(
     } finally {
         cleanup()
     }
-}
-
-class VidsrcRuExtractor : Extractor() {
-    override suspend fun extract(link: String): Video =
-        runWebExtraction(StreamFlixApp.instance, link)
-}
-
-class VidLinkExtractor : Extractor() {
-    @SuppressLint("JavascriptInterface")
-    override suspend fun extract(link: String): Video =
-        runWebExtraction(
-            StreamFlixApp.instance,
-            link,
-            registerBridge = { webView, complete, _ ->
-                webView.addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun onStreamFound(payload: String) {
-                            val playlist = runCatching {
-                                JSONObject(payload).optJSONObject("stream")?.optString("playlist").orEmpty()
-                            }.getOrDefault("")
-                            if (playlist.isNotBlank()) {
-                                complete(Video(source = playlist))
-                            }
-                        }
-                    },
-                    "Android"
-                )
-            }
-        )
-}
-
-class StreamWishExtractor : Extractor() {
-    override suspend fun extract(link: String): Video =
-        resolveRedirectWithWebView(StreamFlixApp.instance, link, link)
-
-    suspend fun resolveRedirectWithWebView(context: Context, url: String, referer: String): Video =
-        runWebExtraction(context, url)
 }

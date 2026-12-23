@@ -28,6 +28,6 @@ L'essai de diversité a trouvé trois catalogues pour La La Land, deux pour Simp
 
 Le téléchargement mobile est seulement [préparé](OFFLINE_MOBILE_PLAN.md) pour une prochaine mise à jour. Priorité conservée aux sources.
 
-Le [contrôle complet des sources](../SOURCE_AUDIT.md) conserve ses résultats datés avant les derniers correctifs Wiflix. Un statut OK de signature réseau ne signifie pas une lecture Android confirmée.
+Le [contrôle complet des sources](SOURCE_AUDIT.md) conserve ses résultats datés avant les derniers correctifs Wiflix. Un statut OK de signature réseau ne signifie pas une lecture Android confirmée.
 
 Les derniers correctifs d’actualisation sont décrits dans [AUTONOMOUS_ADDRESSES.md](AUTONOMOUS_ADDRESSES.md), y compris les observations de l’API OùStreamer et les annuaires de secours.

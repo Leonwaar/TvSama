@@ -19,6 +19,22 @@ Le [logo premium, minimaliste et moderne](verification/NEXT_RELEASE_BACKLOG.md) 
 
 Le [correctif animés et écran OLED rc6](verification/RC6_VALIDATION.md) décrit les nouveaux lecteurs, Vostfree et les limites des essais.
 
+## Organisation du dépôt
+
+| Dossier | Contenu |
+| --- | --- |
+| `app/` | Application Android TV (Compose, lecteur, téléchargements) et ses tests |
+| `streamflix/` | Bibliothèque des fournisseurs (`:streamflix`, `navigation`, `retrofit-jsoup-converter`) |
+| `releases-server/` | Petit serveur de publication des mises à jour |
+| `windows/` | Version Windows (Electron) ; `npm ci` recrée `node_modules/` |
+| `scripts/` | `build-apk.py` (APK universel signé), `clean-generated.py` (nettoyage des sorties régénérables) |
+| `docs/audits/` | Audits rédigés (performance…) |
+| `docs/planning/` | Feuille de route, tâches, critères de finalisation, passation |
+| `docs/notes/` | Notes techniques (configuration, contraintes, tests, recherche…) |
+| `docs/releases/` | Notes de version Android et Windows |
+| `verification/` | Rapports produits par les tests réseau (`-PnetworkAudit=true`) et validations datées |
+| `../releases/` | APK publiés et leur empreinte SHA-256 |
+
 ## État fonctionnel
 
 Le dépôt contient les fonctions suivantes :
@@ -79,6 +95,11 @@ MyFluneo utilise son API publique paginée ; Coflix inclut films, séries, anim�
 et drames ; Wiflix utilise Flemmix et parcourt aussi les films anciens. Les alias
 anglais, japonais, VF/VOSTFR et saisons de Saiki sont regroupés en conservant les
 références. L’affiche principale est conservée entre les versions.
+
+CineAndStream (films uniquement) lit le catalogue public du site avec l’accès visiteur publié dans
+son propre script, relu à chaque session : aucune clé n’est enregistrée dans l’application. La langue
+est lue dans le fichier vidéo ; un audio non confirmé en français n’est pas proposé. Audit :
+`./gradlew :app:testDebugUnitTest --offline -PnetworkAudit=true --tests '*CineAndStreamNetworkTest'`.
 
 « À l’affiche » prépare et mémorise pendant six heures une sélection de films
 sortis depuis moins de six mois, populaires, dont un média français a répondu.

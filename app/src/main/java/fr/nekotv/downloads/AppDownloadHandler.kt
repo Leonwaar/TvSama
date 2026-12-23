@@ -21,45 +21,49 @@ class AppDownloadHandler(private val dao: DownloadJobDao) : DownloadHandler {
     }
 
     override fun createJob(body: InputStream): String {
-        val json = readBody(body)
-        val obj = JsonParser.parseString(json).getAsJsonObject()
-        val job = DownloadJob(
-            id = obj.get("id").asString,
-            contentId = obj.get("contentId").asString,
-            type = obj.get("type").asString,
-            title = obj.get("title").asString,
-            quality = obj.get("quality").asString,
-            language = obj.get("language").asString,
-            subtitles = obj.get("subtitles").asString,
-            source = obj.get("source").asString,
-            status = "PENDING",
-            progress = 0,
-            speed = "0 KB/s",
-            error = null,
-            attempts = 0,
-            localPath = obj.get("localPath").asString,
-            priority = obj.get("priority").asInt,
-            createdAt = System.currentTimeMillis(),
-            updatedAt = System.currentTimeMillis()
-        )
-        dao.insertJob(job)
-        return gson.toJson(job)
+        return runCatching {
+            val json = readBody(body)
+            val obj = JsonParser.parseString(json).getAsJsonObject()
+            val job = DownloadJob(
+                id = obj.get("id")?.asString ?: "unknown",
+                contentId = obj.get("contentId")?.asString ?: "unknown",
+                type = obj.get("type")?.asString ?: "video",
+                title = obj.get("title")?.asString ?: "Titre inconnu",
+                quality = obj.get("quality")?.asString ?: "HD",
+                language = obj.get("language")?.asString ?: "VF",
+                subtitles = obj.get("subtitles")?.asString ?: "",
+                source = obj.get("source")?.asString ?: "",
+                status = "PENDING",
+                progress = 0,
+                speed = "0 KB/s",
+                error = null,
+                attempts = 0,
+                localPath = obj.get("localPath")?.asString ?: "",
+                priority = obj.get("priority")?.asInt ?: 0,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.insertJob(job)
+            gson.toJson(job)
+        }.getOrElse { e -> "{\"error\":\"${e.message}\"}" }
     }
 
     override fun updateJob(id: String, body: InputStream): String {
-        val json = readBody(body)
-        val obj = JsonParser.parseString(json).getAsJsonObject()
-        val oldJob = dao.getJobById(id) ?: return "{\"error\":\"not_found\"}"
-        
-        val updatedJob = oldJob.copy(
-            status = if (obj.has("status")) obj.get("status").asString else oldJob.status,
-            progress = if (obj.has("progress")) obj.get("progress").asInt else oldJob.progress,
-            error = if (obj.has("error")) obj.get("error").asString else oldJob.error,
-            attempts = if (obj.has("attempts")) obj.get("attempts").asInt else oldJob.attempts,
-            updatedAt = System.currentTimeMillis()
-        )
-        dao.updateJob(updatedJob)
-        return gson.toJson(updatedJob)
+        return runCatching {
+            val json = readBody(body)
+            val obj = JsonParser.parseString(json).getAsJsonObject()
+            val oldJob = dao.getJobById(id) ?: return "{\"error\":\"not_found\"}"
+
+            val updatedJob = oldJob.copy(
+                status = if (obj.has("status")) obj.get("status").asString else oldJob.status,
+                progress = if (obj.has("progress")) obj.get("progress").asInt else oldJob.progress,
+                error = if (obj.has("error")) obj.get("error").asString else oldJob.error,
+                attempts = if (obj.has("attempts")) obj.get("attempts").asInt else oldJob.attempts,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.updateJob(updatedJob)
+            gson.toJson(updatedJob)
+        }.getOrElse { e -> "{\"error\":\"${e.message}\"}" }
     }
 
     override fun deleteJob(id: String): String {

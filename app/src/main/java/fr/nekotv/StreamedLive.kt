@@ -65,7 +65,7 @@ internal object StreamedLive {
                 return@withLock events
             } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e }
         }
-        status = "Calendrier indisponible après essai des adresses de secours"
+        status = "Calendrier des matchs indisponible : Streamed a fermé et ses successeurs ne publient pas de flux natif · chaînes sport en clair ci-dessous"
         throw IllegalStateException(status, failure)
     } }
     internal fun parseEvents(data: JSONArray, base: String, active: Set<String>): List<DirectEvent> =

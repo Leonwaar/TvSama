@@ -5,21 +5,37 @@ package fr.nekotv
 internal fun choosePlaybackSource(sources: List<VideoSource>, preferred: VideoSource?, language: String? = null): VideoSource? {
     if (sources.isEmpty()) return null
     val wanted = language?.takeIf { it.isNotBlank() }
-    val usable = sources.filter { wanted == null || it.language == wanted }.ifEmpty { sources }
-    if (preferred == null) {
-        // Priority: Highest Quality first, then lowest latency.
+    val usable = sources.filter { wanted == null || it.language == wanted }
+    if (usable.isEmpty()) return null
+    val validPreference = preferred?.takeUnless { it.provider == "Torrentio" && it.seeders < 5 }
+    if (validPreference == null) {
+        // Prefer a verified HD stream; 4K stays below 720p on small projectors.
+        fun quality(source: VideoSource) = when {
+            source.quality.contains("1080", true) -> 4
+            source.quality.contains("720", true) -> 3
+            source.quality.contains("4K", true) || source.quality.contains("2160", true) -> 2
+            source.quality.contains("480", true) -> 1
+            else -> 0
+        }
+        fun score(source: VideoSource): Int = quality(source) * 10 + if (source.provider == "Torrentio") when {
+            source.seeders >= 50 -> 15
+            source.seeders >= 20 -> 10
+            source.seeders >= 5 -> 5
+            source.seeders >= 1 -> -15
+            else -> -20
+        } else if (source.latencyMs >= 0) 20 else 10
         return usable.sortedWith(
-            compareByDescending<VideoSource> { it.quality.contains("1080") }
-                .thenByDescending { it.quality.contains("720") }
-                .thenBy { it.latencyMs }
+            compareBy<VideoSource> { !it.reachable }
+                .thenByDescending(::score)
+                .thenBy { it.latencyMs.takeIf { latency -> latency >= 0 } ?: Long.MAX_VALUE }
         ).firstOrNull()
     }
-    return usable.firstOrNull { it.url == preferred.url }
+    return usable.firstOrNull { it.url == validPreference.url }
         ?: usable.firstOrNull {
-            it.provider == preferred.provider && it.name == preferred.name &&
-                it.serverId == preferred.serverId && it.quality == preferred.quality
+            it.provider == validPreference.provider && it.name == validPreference.name &&
+                it.serverId == validPreference.serverId && it.quality == validPreference.quality
         }
-        ?: usable.firstOrNull { it.provider == preferred.provider && it.name == preferred.name }
-        ?: usable.firstOrNull { it.provider == preferred.provider }
+        ?: usable.firstOrNull { it.provider == validPreference.provider && it.name == validPreference.name }
+        ?: usable.firstOrNull { it.provider == validPreference.provider }
         ?: usable.firstOrNull()
 }
