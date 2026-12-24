@@ -54,8 +54,11 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive timeout 120 apt-get remove -y -q vlc-bin vlc-plugin-base libvlc-dev libvlc5 libvlccore9 > /dev/null; echo "libVLC du système retiré"
           # Serveur de son du bureau (PulseAudio, ou PipeWire qui le remplace) : ici, une sortie factice.
           pulseaudio --start --exit-idle-time=-1 && pactl load-module module-null-sink > /dev/null || true
-          LD_LIBRARY_PATH="$dir/vlc/lib" VLC_PLUGIN_PATH="$dir/vlc/plugins" timeout 150 "$dir/runtime/bin/java" "-Dtvsama.vlc=$dir/vlc" -Dtvsama.debugPlayer=2 -Djava.awt.headless=true \
-            -cp "windows/build/classes/kotlin/test:$dir/app/*" fr.nekotv.desktop.player.PlayerSmokeKt "$RUNNER_TEMP/essai.mp4" > player.log 2>&1 || { tail -60 player.log; exit 1; }
+          LD_LIBRARY_PATH="$dir/vlc/lib" ldd "$dir/vlc/libvlc.so" "$dir/vlc/lib/libvlccore.so.9" | grep -a "not found" || echo "dépendances de libVLC trouvées"
+          # Bloqué : SIGQUIT fait écrire à Java l'état de ses fils d'exécution dans le journal.
+          LD_LIBRARY_PATH="$dir/vlc/lib" VLC_PLUGIN_PATH="$dir/vlc/plugins" timeout -s QUIT -k 15 120 "$dir/runtime/bin/java" "-Dtvsama.vlc=$dir/vlc" -Dtvsama.debugPlayer=2 -Djava.awt.headless=true \
+            -cp "windows/build/classes/kotlin/test:$dir/app/*" fr.nekotv.desktop.player.PlayerSmokeKt "$RUNNER_TEMP/essai.mp4" > player.log 2>&1 \
+            || { echo "code $? ; journal $(wc -c < player.log) octets"; grep -a -A12 '"main"' player.log | head -40; grep -av "^\s*at \|^\s*- \|^$" player.log | tail -40; exit 1; }
           grep -a '\[essai\]' player.log
 
       # L'AppImage elle-même démarre (sans écran réel : Xvfb) et ouvre sa fenêtre.
