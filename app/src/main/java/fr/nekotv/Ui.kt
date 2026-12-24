@@ -103,7 +103,7 @@ internal fun sourceLabel(video: VideoSource, fallbackLanguage: String, contentTi
         val availability = video.seeders.takeIf { it >= 0 }?.let { "$it pairs" } ?: "ping —"
         // Multi-audio releases are checked by the player itself: a release without the requested
         // audio is recorded (TorrentTrackVerdicts), dropped and the next source starts.
-        return listOf("▶ $name", video.quality, availability, version).joinToString(" · ")
+        return listOf(name, video.quality, availability, version).joinToString(" · ")
     }
     val base = if (video.name.startsWith(video.provider, ignoreCase = true) || video.provider.isBlank()) video.name
         else listOf(video.provider, video.name).filter { it.isNotBlank() }.joinToString(" · ")
@@ -111,7 +111,7 @@ internal fun sourceLabel(video: VideoSource, fallbackLanguage: String, contentTi
         VIDRIFT_MIME_TYPE -> "Lecteur intégré"
         else -> "${video.latencyMs.takeIf { it > 0 } ?: "?"} ms"
     }
-    return listOf("▶ $base", version.takeUnless { base.contains(it, true) }.orEmpty(), video.quality, transport)
+    return listOf(base, version.takeUnless { base.contains(it, true) }.orEmpty(), video.quality, transport)
         .filter { it.isNotBlank() }.joinToString(" · ")
 }
 
@@ -430,7 +430,7 @@ fun EmptyState(title: String, explanation: String) {
 
 @Composable
 fun CategoryRail(selected: String, firstItemFocus: androidx.compose.ui.focus.FocusRequester? = null, onSelected: (String) -> Unit) {
-    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+    WheelLazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
         items(CATEGORY_ITEMS) { (label, color) ->
             var focused by remember { mutableStateOf(false) }
             Box(Modifier.widthIn(min = 80.dp).defaultMinSize(minHeight = 48.dp)
@@ -451,10 +451,10 @@ fun PreferenceCard(title: String, description: String, color: Color, content: @C
         if (maxWidth < 600.dp) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(description, color = Muted, fontSize = 12.sp)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), content = content)
+            Row(Modifier.fillMaxWidth().wheelHorizontalScroll(), content = content)
         } else Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(title, fontWeight = FontWeight.SemiBold); Text(description, color = Muted, fontSize = 12.sp) }
-            Row(Modifier.widthIn(max = 460.dp).horizontalScroll(rememberScrollState()), content = content)
+            Row(Modifier.widthIn(max = 460.dp).wheelHorizontalScroll(), content = content)
         }
     }
 }

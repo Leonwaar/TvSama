@@ -60,6 +60,14 @@ jobs:
             -cp "windows/build/classes/kotlin/test:$dir/app/*" fr.nekotv.desktop.player.PlayerSmokeKt "$RUNNER_TEMP/essai.mp4" > player.log 2>&1 \
             || { echo "code $? ; journal $(wc -c < player.log) octets"; grep -a -A12 '"main"' player.log | head -40; grep -av "^\s*at \|^\s*- \|^$" player.log | tail -40; exit 1; }
           grep -a '\[essai\]' player.log
+          # Direct HLS (playlist maître, modules C++ de VLC) avec le rendu Skiko chargé, comme dans l'app.
+          mkdir -p "$RUNNER_TEMP/hls" && ffmpeg -loglevel error -y -i "$RUNNER_TEMP/essai.mp4" -c copy -f hls -hls_time 2 -hls_list_size 0 "$RUNNER_TEMP/hls/live.m3u8"
+          printf '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\nlive.m3u8\n' > "$RUNNER_TEMP/hls/master.m3u8"
+          (cd "$RUNNER_TEMP/hls" && python3 -m http.server 18555 --bind 127.0.0.1 > /dev/null 2>&1 &) ; sleep 2
+          LD_LIBRARY_PATH="$dir/vlc:$dir/vlc/lib" VLC_PLUGIN_PATH="$dir/vlc/plugins" timeout -s QUIT -k 15 120 "$dir/runtime/bin/java" "-Dtvsama.vlc=$dir/vlc" -Dtvsama.smoke.skiko=true -Djava.awt.headless=true \
+            -cp "windows/build/classes/kotlin/test:$dir/app/*" fr.nekotv.desktop.player.PlayerSmokeKt http://127.0.0.1:18555/master.m3u8 > hls.log 2>&1 \
+            || { echo "code $?"; grep -a -A3 "Problematic frame" hls.log; grep -av "^\s*at \|^$" hls.log | tail -30; exit 1; }
+          grep -a '\[essai\]' hls.log
 
       # L'AppImage elle-même démarre (sans écran réel : Xvfb) et ouvre sa fenêtre.
       - name: Démarrage de l'AppImage

@@ -154,7 +154,7 @@ class TorrentioSaikiLanguageTest {
         val source = StremioManifestParser(null).parseManifest("""{"streams":[${stream(dragster, "bb22")}]}""").single()
         assertEquals("VF", source.language)
         assertTrue(source.name.endsWith(UNVERIFIED_FRENCH_AUDIO))
-        assertEquals("▶ Reawakened · 1080p · 45 pairs · VF", fr.nekotv.sourceLabel(source, "VF", "Reawakened"))
+        assertEquals("Reawakened · 1080p · 45 pairs · VF", fr.nekotv.sourceLabel(source, "VF", "Reawakened"))
     }
 
     @Test fun `dual audio with only an English flag is never VF`() {

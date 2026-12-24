@@ -400,6 +400,14 @@ tasks.register<JavaExec>("webSmoke") {
     System.getProperty("tvsama.web.args")?.let { systemProperty("tvsama.web.args", it) }
 }
 
+// Navigateur caché : aucune fenêtre à l'écran, affichage dans une fenêtre de validation : ./gradlew -p windows hiddenWebSmoke
+tasks.register<JavaExec>("hiddenWebSmoke") {
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("fr.nekotv.desktop.web.HiddenWebSmokeKt")
+    systemProperty("tvsama.home", layout.buildDirectory.dir("web-smoke").get().asFile.absolutePath)
+    System.getProperty("tvsama.web.args")?.let { systemProperty("tvsama.web.args", it) }
+}
+
 // Rendu des symboles avec les polices embarquées, sans police système : ./gradlew -p windows fontSmoke
 tasks.register<JavaExec>("fontSmoke") {
     classpath = sourceSets["test"].runtimeClasspath

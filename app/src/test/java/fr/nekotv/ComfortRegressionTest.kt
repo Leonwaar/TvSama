@@ -15,7 +15,7 @@ class ComfortRegressionTest {
     @Test fun torrentLabelsShowOnlyContentQualityPingAndLanguage() {
         val source = VideoSource("Dune.Part.Two.2024.1080p.WEB-DL\n👤 20 · 💾 4 GB",
             "magnet:?xt=urn:btih:abc", "VF", "1080p", "Torrentio")
-        assertEquals("▶ Dune : Deuxième partie · 1080p · ping — · VF",
+        assertEquals("Dune : Deuxième partie · 1080p · ping — · VF",
             sourceLabel(source, "VF", "Dune : Deuxième partie"))
         assertFalse(sourceLabel(source, "VF", "Dune : Deuxième partie").contains("WEB-DL"))
         assertTrue(sourceLabel(source.copy(seeders = 57), "VF", "Dune : Deuxième partie").contains("57 pairs"))

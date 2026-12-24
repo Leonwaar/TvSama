@@ -108,10 +108,19 @@ object JcefWeb : DesktopWeb.Factory {
             persist_session_cookies = true
             user_agent = userAgent
             locale = "fr-FR"
-            log_severity = CefSettings.LogSeverity.LOGSEVERITY_DISABLE
+            // -Dtvsama.web.log=true : journal de Chromium dans logs/chromium.log (diagnostic).
+            if (System.getProperty("tvsama.web.log") == "true") {
+                log_severity = CefSettings.LogSeverity.LOGSEVERITY_INFO
+                log_file = java.io.File(Paths.dir("logs"), "chromium.log").absolutePath
+            } else log_severity = CefSettings.LogSeverity.LOGSEVERITY_DISABLE
         }
         // Économie : pas de GPU pour des pages de validation, son coupé (la lecture se fait dans TvSama).
-        builder.addJcefArgs("--disable-gpu-compositing", "--mute-audio", "--autoplay-policy=no-user-gesture-required")
+        builder.addJcefArgs("--disable-gpu-compositing", "--mute-audio", "--autoplay-policy=no-user-gesture-required",
+            // Pas de fenêtre de premier lancement (conditions d'utilisation de Chromium) : elle
+            // s'ouvrait à l'écran et bloquait le navigateur tant qu'on n'y répondait pas.
+            "--no-first-run", "--no-default-browser-check",
+            // Pages hors écran (capture, essais) : pas ralenties comme un onglet en arrière-plan.
+            "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows")
         System.getProperty("tvsama.web.args")?.split(' ', ',')?.filter { it.isNotBlank() }?.let { builder.addJcefArgs(*it.toTypedArray()) }
         return builder.build()
     }
@@ -226,7 +235,12 @@ private class JcefEngine(private val view: WebView) : DesktopWeb.Engine {
             override fun onAddressChange(browser: CefBrowser, frame: CefFrame, url: String?) { if (frame.isMain) currentUrl = url }
         })
         val b = c.createBrowser(currentUrl ?: "about:blank", false, false)
-        b.createImmediately()
+        // Rangé dans l'hôte caché, puis créé comme enfant de sa fenêtre native : createImmediately()
+        // le créerait sans parent, dans sa propre fenêtre à l'écran (une page par lecteur essayé).
+        HiddenBrowserHost.keep(b.uiComponent)
+        val inside = HiddenBrowserHost.createInside(b)
+        if (System.getProperty("tvsama.web.log") == "true") println("[web] navigateur ${if (inside) "dans l'hôte caché" else "sans parent"} (affichable=${b.uiComponent.isDisplayable})")
+        if (!inside) b.createImmediately()
         browser = b
         componentState.value = b.uiComponent
         val actions = pending.toList(); pending.clear()
@@ -505,7 +519,7 @@ private class JcefEngine(private val view: WebView) : DesktopWeb.Engine {
         destroyed = true
         DesktopRuntime.post {
             componentState.value = null
-            browser?.let { runCatching { it.stopLoad() }; runCatching { it.close(true) } }
+            browser?.let { HiddenBrowserHost.release(it.uiComponent); runCatching { it.stopLoad() }; runCatching { it.close(true) } }
             router?.let { r -> client?.let { runCatching { it.removeMessageRouter(r) } }; runCatching { r.dispose() } }
             runCatching { client?.dispose() }
             browser = null; client = null; router = null
@@ -526,5 +540,55 @@ private class JcefEngine(private val view: WebView) : DesktopWeb.Engine {
     companion object {
         const val EVAL = "tvsama-eval:"
         const val BRIDGE = "tvsama-js:"
+    }
+}
+
+/**
+ * Hôte des navigateurs qui ne sont pas à l'écran (capture de flux, essais de lecteurs, sessions
+ * gardées) : une fenêtre native créée mais jamais affichée. Un navigateur Chromium fenêtré a besoin
+ * d'un parent natif ; sans lui, il s'ouvre dans sa propre fenêtre (une page par lecteur essayé).
+ * Une page de validation affichée est reprise par l'interface ; refermée, elle revient ici.
+ */
+internal object HiddenBrowserHost {
+    private const val WIDTH = 1280
+    private const val HEIGHT = 720
+    private val kept = java.util.Collections.newSetFromMap(java.util.WeakHashMap<java.awt.Component, Boolean>())
+
+    private val window: javax.swing.JWindow by lazy {
+        javax.swing.JWindow().apply {
+            type = java.awt.Window.Type.UTILITY
+            focusableWindowState = false
+            setBounds(-WIDTH * 4, -HEIGHT * 4, WIDTH, HEIGHT)
+            contentPane.layout = null
+            addNotify() // fenêtre native créée, jamais montrée
+        }
+    }
+
+    fun keep(component: java.awt.Component) {
+        if (!kept.add(component)) return
+        component.addHierarchyListener { event ->
+            // Retirée de l'interface (page de validation fermée) : de retour dans l'hôte, invisible.
+            if (event.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong() != 0L && component.parent == null && component in kept)
+                java.awt.EventQueue.invokeLater { if (component.parent == null && component in kept) park(component) }
+        }
+        park(component)
+    }
+
+    /** Crée le navigateur avec la fenêtre (cachée) de son composant pour parent. */
+    fun createInside(browser: org.cef.browser.CefBrowser): Boolean = runCatching {
+        val method = browser.javaClass.getDeclaredMethod("createBrowserIfRequired", Boolean::class.javaPrimitiveType)
+        method.isAccessible = true
+        method.invoke(browser, true) as Boolean
+    }.onFailure { if (System.getProperty("tvsama.web.log") == "true") it.printStackTrace() }.getOrDefault(false)
+
+    fun release(component: java.awt.Component) {
+        kept.remove(component)
+        if (component.parent === window.contentPane) { window.contentPane.remove(component) }
+    }
+
+    private fun park(component: java.awt.Component) {
+        component.setBounds(0, 0, WIDTH, HEIGHT)
+        window.contentPane.add(component)
+        window.contentPane.validate()
     }
 }

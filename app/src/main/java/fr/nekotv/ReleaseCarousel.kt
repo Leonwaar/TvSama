@@ -144,10 +144,10 @@ internal fun ReleaseCarousel(title: String, films: List<Anime>, wide: Boolean, o
         }
 
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val count = when { maxWidth >= 1200.dp -> 6f; maxWidth >= 700.dp -> 4f; else -> 2.5f }
+            val count = when { maxWidth >= 1450.dp -> 8f; maxWidth >= 1200.dp -> 6f; maxWidth >= 700.dp -> 4f; else -> 2.5f }
             val gap = 12.dp; val cardWidth = (maxWidth - gap * (count - 1)) / count
             Box {
-                LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(horizontal = 2.dp)) {
+                WheelLazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(horizontal = 2.dp)) {
                     items(films, key = { "${it.tmdbId ?: it.id}:$title:${it.year}" }) { film ->
                         CinemaPoster(film, Modifier.width(cardWidth)) { onOpen(film) }
                     }

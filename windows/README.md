@@ -28,8 +28,8 @@ temps de l'installation silencieuse et se relance.
 
 Le PC se comporte comme un téléviseur : l'interface est la même et s'adapte à la fenêtre. On
 s'assoit plus près d'un écran d'ordinateur que d'une télévision : elle s'affiche par défaut à
-75 % de sa taille TV (grille de 1280 × 720 dp au lieu de 960 × 540). Ctrl + / Ctrl − change la
-taille, de 50 à 125 %, Ctrl 0 revient à 75 % ; le choix est gardé.
+60 % de sa taille TV (grille de 1600 × 900 dp au lieu de 960 × 540), soit 8 affiches par ligne.
+Ctrl + / Ctrl − change la taille, de 50 à 125 %, Ctrl 0 revient à 60 % ; le choix est gardé.
 
 | Touche | Action |
 | --- | --- |

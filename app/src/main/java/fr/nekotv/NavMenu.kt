@@ -97,7 +97,7 @@ private fun NavItem(label: String, selected: Boolean, modifier: Modifier, onClic
 @Composable
 internal fun NavPillRow(current: Page, paired: Boolean, firstFocus: FocusRequester, onSelect: (Page) -> Unit) {
     val groups = NavMenu.groups(paired)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    WheelLazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         contentPadding = PaddingValues(bottom = 14.dp)) {
         groups.forEachIndexed { index, group ->
             if (index > 0) item(key = "sep$index") { Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(NavLine)) }

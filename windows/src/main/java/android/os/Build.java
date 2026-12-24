@@ -5,7 +5,8 @@ public final class Build {
     private Build() {}
     public static final String MANUFACTURER = "Microsoft";
     public static final String BRAND = "Windows";
-    public static final String MODEL = "PC Windows";
+    // Nom montré aux autres appareils TvSama du Wi-Fi (télécommande).
+    public static final String MODEL = System.getProperty("os.name", "").toLowerCase().contains("win") ? "PC Windows" : "PC Linux";
     public static final String DEVICE = "desktop";
     public static final String PRODUCT = "tvsama_desktop";
     public static final String HARDWARE = System.getProperty("os.arch", "x86_64");

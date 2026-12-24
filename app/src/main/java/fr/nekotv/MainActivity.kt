@@ -1152,6 +1152,7 @@ private fun TvSamaApp() {
         AlertDialog(onDismissRequest = { castTarget = "here" }, title = { Text("Où regarder ?") },
             confirmButton = { Action("Sur la télévision", primary = true) { castTarget = "tv" } },
             dismissButton = { Action("Sur ce téléphone") { castTarget = "here" } })
+    PairRequestPrompt()
     if (remoteError.isNotBlank()) AlertDialog(onDismissRequest = { remoteError = "" },
         title = { Text("Télécommande") }, text = { Text(remoteError) },
         confirmButton = { TextButton(onClick = { remoteError = "" }) { Text("Fermer") } },
@@ -1309,7 +1310,7 @@ private fun TvSamaApp() {
       CompositionLocalProvider(LocalTitleLanguage provides language, ProviderAvailabilityRevision provides providerRevision) {
         if (page == Page.PLAYER && source != null && (pairedHost == null || receivedPlayback || castTarget == "here")) {
             Column(Modifier.fillMaxSize().then(if (inPip) Modifier else Modifier.safeDrawingPadding())) {
-                if (!inPip && !isFullscreen && playerControlsVisible && sources.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                if (!inPip && !isFullscreen && playerControlsVisible && sources.size > 1) WheelLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
                     items(sources) { candidate ->
                         val isSelected = candidate.url == source?.url
                         val selectedQuality = if (isSelected && currentQuality != "Détection…") currentQuality else candidate.quality
@@ -1351,7 +1352,7 @@ private fun TvSamaApp() {
                 // Shown in full screen too: phones always play there and only saw a black picture.
                 if (!inPip && playerError.isNotBlank()) {
                     Text(playerError, color = Color(0xFFFFB4AB), modifier = Modifier.padding(12.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.wheelHorizontalScroll().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         sources.filter { it.url != source?.url }.forEach { alternative -> Action("${alternative.provider} · ${alternative.name}") { source = alternative; currentQuality = "Détection…"; playerError = "" } }
                         if (selected?.let(::isOfflineCopy) == true) Action("Retour aux téléchargements") { leavePlayer() }
                         else Action("Actualiser") { if (selected?.tag == "Direct") page = returnPage else { page = Page.DETAIL; resolve(false, true) } }
@@ -1614,7 +1615,7 @@ private fun TvSamaApp() {
                                     }
                                     // Une seule rangée compacte pour laisser deux lignes de cartes visibles.
                                     recentSearches.chunked(6).take(1).forEach { row ->
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(row) { text ->
+                                        WheelLazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(row) { text ->
                                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clip(MaterialTheme.shapes.small).background(Color(0xFF1E1E1E))) {
                                                 TextButton(modifier = if (text == row.first()) Modifier.focusRequester(recentFocus) else Modifier, onClick = {
                                                     query = text
@@ -1713,7 +1714,7 @@ private fun TvSamaApp() {
                                     }
                                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         RowHeading("Reprendre", if (history.size == 1) "1 titre en cours" else "${history.size} titres en cours")
-                                        LazyRow(state = resumeRowState, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        WheelLazyRow(state = resumeRowState, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                             items(history, key = { cardKey(it.anime) }) { entry -> ResumeCard(entry, backdrop = resumeBackdrops[ResumeBackdrops.key(entry.anime)] ?: ResumeBackdrops.known(context, entry.anime), onRemove = { library.hideResume(entry.anime); history = playableHistory(library.continuing()) }) { openDetails(entry.anime, entry.episodeId) } }
                                         }
                                     }
@@ -1907,9 +1908,9 @@ private fun TvSamaApp() {
                                                     }
                                                 }
                                             }
-                                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                // Fixed width: "Recherche des serveurs…" → "▶ Regarder" must not slide "+ Ma liste" under the finger.
-                                                Action(if (streamLoading && sources.isEmpty()) "Recherche des serveurs…" else if (anime.provider == "AlloCiné") "Rechercher une source" else if (resumePosition > 0) "▶ Reprendre" else "▶ Regarder",
+                                            Row(Modifier.wheelHorizontalScroll(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                // Fixed width: "Recherche des serveurs…" → "Regarder" must not slide "+ Ma liste" under the finger.
+                                                Action(if (streamLoading && sources.isEmpty()) "Recherche des serveurs…" else if (anime.provider == "AlloCiné") "Rechercher une source" else if (resumePosition > 0) "Reprendre" else "Regarder",
                                                     Modifier.width(250.dp), primary = true, enabled = !streamLoading || sources.isNotEmpty()) {
                                                     if (sources.isNotEmpty()) { retryPlayback = { resolve(true, true) }
                                                         choosePlaybackSource(sources, preferredSource, language)?.let(::startPlayback)
@@ -2318,12 +2319,12 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Épisodes", style = MaterialTheme.typography.titleLarge)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(seasons, key = { it }) { number -> Action(SeasonDates.chip(number, seasonDates[number]), selected = season == number) { season = number } } }
+            WheelLazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(seasons, key = { it }) { number -> Action(SeasonDates.chip(number, seasonDates[number]), selected = season == number) { season = number } } }
             val current = season
             if (onDownloadSeason != null && current != null) Action(if (current == 0) "↓ Tous les spéciaux" else "↓ Toute la saison $current") { onDownloadSeason(current) }
         }
         SeasonDates.upcoming(season?.let { seasonDates[it] })?.let { Text(it, color = Muted, fontSize = 13.sp) }
-        LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), reverseLayout = reverseLayout) {
+        WheelLazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), reverseLayout = reverseLayout) {
             items(seasonEntries, key = { "${it.seasonNumber}|${it.number}" }) { entry ->
                 var focused by remember(entry.id) { mutableStateOf(false) }
                 Column(Modifier.width(260.dp).clip(RoundedCornerShape(8.dp))
@@ -2344,7 +2345,7 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
                     val progress = library.fraction(anime, entry)
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = Accent)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Action("▶ Voir", modifier = Modifier.weight(1f), selected = selected?.id == entry.id) { onSelect(entry) }
+                        Action("Voir", modifier = Modifier.weight(1f), selected = selected?.id == entry.id) { onSelect(entry) }
                         if (onDownload != null) {
                             val saved = downloaded["${entry.seasonNumber}|${entry.number}"]
                             Action(saved ?: "↓", modifier = Modifier.width(if (saved == null || saved == "✓") 48.dp else 72.dp).semantics {
@@ -2372,7 +2373,7 @@ private fun PersonalSources(onPlay: (VideoSource) -> Unit) {
     entries.forEach { line ->
         val parts = line.split("|", limit = 2)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Action("▶ ${parts[0]}", Modifier.weight(1f)) { onPlay(VideoSource(parts[0], parts[1], "VF", "Auto", "Personnel")) }
+            Action(parts[0], Modifier.weight(1f)) { onPlay(VideoSource(parts[0], parts[1], "VF", "Auto", "Personnel")) }
             Action("Retirer") { entries = entries - line; prefs.edit().putString("items", entries.joinToString("\n")).apply() }
         }
     }

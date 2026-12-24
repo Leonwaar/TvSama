@@ -231,7 +231,7 @@ private fun EpisodeRow(item: DownloadItem, compact: Boolean, onPlay: () -> Unit,
         if (item.active) LinearProgressIndicator(progress = { item.progress / 100f }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Accent)
     }
     val primary: (@Composable (Modifier) -> Unit)? = when {
-        item.done -> { m -> Action("▶ Regarder", m, primary = true, onClick = onPlay) }
+        item.done -> { m -> Action("Regarder", m, primary = true, onClick = onPlay) }
         item.failed -> { m -> Action("↻ Réessayer", m, onClick = onRetry) }
         else -> null
     }

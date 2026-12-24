@@ -78,10 +78,10 @@ internal fun ThemeCarousel(row: ThemedCatalog.Row, onOpen: (Anime) -> Unit, onMo
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         RowHeading(row.title, row.tagline) { if (showMore) Pill("Voir plus ›", selected = false, onClick = onMore) }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val count = when { maxWidth >= 1200.dp -> 6.4f; maxWidth >= 700.dp -> 4.4f; else -> 2.6f }
+            val count = posterCount(maxWidth)
             val gap = 12.dp
             val cardWidth = (maxWidth - gap * count) / count
-            LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(horizontal = 2.dp)) {
+            WheelLazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(horizontal = 2.dp)) {
                 items(row.items, key = { "${row.title}:${it.id}" }) { item ->
                     PosterCard(item, cardModifier(item).width(cardWidth)) { onOpen(item) }
                 }
@@ -184,7 +184,7 @@ internal fun ThemeGridPage(row: ThemedCatalog.Row, catalog: ThemedCatalog, taste
 private fun <T> ChoiceRow(label: String, options: List<T>, selected: (T) -> Boolean, text: (T) -> String, onToggle: (T) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label.uppercase(), color = Accent.copy(alpha = .85f), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp)) {
+        WheelLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp)) {
             items(options, key = { text(it) }) { option -> Pill(text(option), selected(option)) { onToggle(option) } }
         }
     }
@@ -457,7 +457,7 @@ internal fun ThemeRowSkeleton(title: String? = null) {
             SkeletonBar(Modifier.width(96.dp).height(36.dp))
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val count = when { maxWidth >= 1200.dp -> 6.4f; maxWidth >= 700.dp -> 4.4f; else -> 2.6f }
+            val count = posterCount(maxWidth)
             val gap = 12.dp
             val cardWidth = (maxWidth - gap * count) / count
             Row(horizontalArrangement = Arrangement.spacedBy(gap), modifier = Modifier.padding(horizontal = 2.dp)) {
@@ -481,4 +481,15 @@ internal fun ButtonsSkeleton(count: Int = 3) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         repeat(count) { SkeletonBar(Modifier.fillMaxWidth().height(46.dp)) }
     }
+}
+
+/**
+ * Affiches visibles par rangée, avec un début de la suivante pour montrer que la rangée continue.
+ * Le bureau (60 % : environ 1550 dp de large) en montre 8 ; la TV (960 dp) 4.
+ */
+internal fun posterCount(width: androidx.compose.ui.unit.Dp): Float = when {
+    width >= 1450.dp -> 8.4f
+    width >= 1200.dp -> 6.4f
+    width >= 700.dp -> 4.4f
+    else -> 2.6f
 }

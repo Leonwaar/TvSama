@@ -66,7 +66,13 @@ internal fun remoteSources(chosen: VideoSource?, all: List<VideoSource>): List<V
 internal fun remoteMediaKey(anime: Anime?, episode: Episode?): String =
     if (anime == null) "" else "${anime.provider}|${anime.tag}|${anime.id}|${episode?.id.orEmpty()}"
 
-/** Authenticated LAN commands. No discovery, cloud account or Cast receiver is required. */
+/** A TvSama device that answered the Wi-Fi scan: its name only, never its pairing token. */
+internal data class LanDevice(val name: String, val host: String, val kind: String)
+
+/** A phone found this device on the Wi-Fi and asks to pair; [code] is shown on both screens. */
+internal data class PairRequest(val name: String, val code: Int, val host: String)
+
+/** Authenticated LAN commands. No cloud account or Cast receiver is required. */
 internal object RemoteLink {
     private const val PORT = 28743
     private const val MAX_FRAME = 1024 * 1024
@@ -148,6 +154,12 @@ internal object RemoteLink {
     private val reachableState = MutableStateFlow<Boolean?>(null)
     /** Last exchange with the TV: true answered, false unreachable, null not tried yet. */
     val reachable = reachableState.asStateFlow()
+    private val pairRequestState = MutableStateFlow<PairRequest?>(null)
+    /** A phone waiting for this screen's "Autoriser" (Wi-Fi scan pairing), or null. */
+    val pairRequest = pairRequestState.asStateFlow()
+    @Volatile private var pairAnswer: CompletableDeferred<Boolean>? = null
+    @Volatile private var lastPairRequest = 0L
+    fun answerPairRequest(accept: Boolean) { pairAnswer?.complete(accept) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val startMutex = Mutex()
     @Volatile private var server: ServerSocket? = null
@@ -194,9 +206,17 @@ internal object RemoteLink {
                 while (!socket.isClosed) {
                     val packet = java.net.DatagramPacket(buffer, buffer.size)
                     try { socket.receive(packet) } catch (_: Exception) { break }
-                    if (discoveryAnswer(String(packet.data, 0, packet.length, Charsets.US_ASCII), token(application))) runCatching {
-                        val answer = "TVSAMA!".toByteArray(Charsets.US_ASCII)
-                        socket.send(java.net.DatagramPacket(answer, answer.size, packet.address, packet.port))
+                    val question = String(packet.data, 0, packet.length, Charsets.US_ASCII)
+                    val answer = when {
+                        // Wi-Fi scan: any TvSama asks who is there; the answer is this device's name only.
+                        question == SCAN_QUESTION && packet.address.let { it.isSiteLocalAddress || it.isLoopbackAddress } ->
+                            scanAnswer(android.os.Build.MODEL, deviceKind(application))
+                        discoveryAnswer(question, token(application)) -> "TVSAMA!"
+                        else -> null
+                    }
+                    if (answer != null) runCatching {
+                        val bytes = answer.toByteArray(Charsets.UTF_8)
+                        socket.send(java.net.DatagramPacket(bytes, bytes.size, packet.address, packet.port))
                     }
                 }
             }
@@ -208,8 +228,10 @@ internal object RemoteLink {
                 while (!listener.isClosed) {
                     val socket = try { listener.accept() } catch (_: Exception) { break }
                     activeSocket.set(socket)
-                    // Process sequentially to bound memory and preserve command order.
-                    socket.use {
+                    // Process sequentially to bound memory and preserve command order. A pairing
+                    // request waits for a person on this screen: it is answered on its own.
+                    var detached = false
+                    try { socket.let {
                         runCatching {
                             it.soTimeout = 3000
                             // A phone's ordinary camera opens the QR as a web address: answer it with a
@@ -223,6 +245,11 @@ internal object RemoteLink {
                                 return@runCatching
                             }
                             val command = decodeCommand(readFrame(input))
+                            if (command.action == PAIR_REQUEST) {
+                                detached = true
+                                scope.launch { it.use { s -> runCatching { answerPairRequest(s, command, secret) } } }
+                                return@runCatching
+                            }
                             startMutex.withLock {
                                 require(server === listener && command.token == secret)
                                 require(command.action in listOf("pair", "play", "preload", "open", "sync", "state", "key", "toggle", "seek", "seek_by", "previous", "next", "sleep", "source"))
@@ -249,7 +276,7 @@ internal object RemoteLink {
                                 }
                             }
                         }
-                    }
+                    } } finally { if (!detached) runCatching { socket.close() } }
                     activeSocket.compareAndSet(socket, null)
                 }
             }
@@ -338,6 +365,101 @@ setTimeout(function(){location.href=a.href},150)</script></body></html>"""
         socket.getOutputStream().apply { write(head.toByteArray(Charsets.US_ASCII)); write(body); flush() }
     }
 
+    private suspend fun answerPairRequest(socket: Socket, command: RemoteCommand, secret: String) {
+        val now = System.currentTimeMillis()
+        val code = command.position.toInt()
+        val host = socket.inetAddress?.takeIf { it.isSiteLocalAddress }?.hostAddress
+        if (host == null || code !in 1000..9999 || pairRequestState.value != null || now - lastPairRequest < 3000) {
+            writeFrame(socket, "BUSY"); return
+        }
+        lastPairRequest = now
+        val answer = CompletableDeferred<Boolean>()
+        pairAnswer = answer
+        pairRequestState.value = PairRequest(pairingName(command.query), code, host)
+        val accepted = try { withTimeoutOrNull(PAIR_WAIT_MS) { answer.await() } ?: false }
+            finally { pairRequestState.value = null; pairAnswer = null }
+        writeFrame(socket, if (accepted) "TOKEN $secret" else "REFUSED")
+    }
+
+    /** Asks every TvSama on the Wi-Fi who is there (broadcast, then this /24 one by one). */
+    suspend fun scan(waitMs: Long = 1800): List<LanDevice> = withContext(Dispatchers.IO) {
+        val own = runCatching { NetworkInterface.getNetworkInterfaces().toList().flatMap { nic -> nic.inetAddresses.toList() }
+            .mapNotNull { it.hostAddress } }.getOrDefault(emptyList()).toSet()
+        val lan = runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback && !it.isVirtual }
+            .flatMap { nic -> nic.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }.map { nic.name to it.hostAddress.orEmpty() } }
+        }.getOrDefault(emptyList())
+        val found = linkedMapOf<String, LanDevice>()
+        runCatching {
+            java.net.DatagramSocket().use { socket ->
+                socket.broadcast = true; socket.soTimeout = 250
+                val message = SCAN_QUESTION.toByteArray(Charsets.US_ASCII)
+                // Some routers drop broadcasts between Wi-Fi clients: each neighbour is also asked directly.
+                val targets = broadcastTargets() + subnetNeighbours(lanAddress(lan)).map(java.net.InetAddress::getByName)
+                targets.forEach { address -> runCatching { socket.send(java.net.DatagramPacket(message, message.size, address, PORT)) } }
+                val end = System.currentTimeMillis() + waitMs
+                val buffer = ByteArray(256)
+                while (System.currentTimeMillis() < end) {
+                    val packet = java.net.DatagramPacket(buffer, buffer.size)
+                    try { socket.receive(packet) } catch (_: java.net.SocketTimeoutException) { continue }
+                    val address = packet.address.takeIf { it.isSiteLocalAddress }?.hostAddress ?: continue
+                    if (address in own) continue
+                    parseScanAnswer(String(packet.data, 0, packet.length, Charsets.UTF_8), address)?.let { found[address] = it }
+                }
+            }
+        }
+        found.values.sortedWith(compareBy({ it.kind != "tv" }, { it.name }))
+    }
+
+    /** Pairs with a device found by [scan]; its screen shows [code] and asks to allow this phone. */
+    suspend fun requestPairing(context: Context, device: LanDevice, code: Int) {
+        require(device.host.matches(Regex("[0-9.]{7,15}")) && java.net.InetAddress.getByName(device.host).isSiteLocalAddress) { "Adresse locale invalide." }
+        val reply = withContext(Dispatchers.IO) {
+            runCatching {
+                Socket().use {
+                    it.connect(InetSocketAddress(device.host, PORT), 3000); it.soTimeout = (PAIR_WAIT_MS + 5_000).toInt()
+                    writeFrame(it, gson.toJson(RemoteCommand("", PAIR_REQUEST, query = android.os.Build.MODEL, position = code.toLong())))
+                    readFrame(it.getInputStream())
+                }
+            }.getOrElse { throw IllegalStateException("${device.name} ne répond pas. Ouvrez TvSama dessus (version à jour).") }
+        }
+        val secret = pairingToken(reply) ?: error(if (reply == "BUSY") "Une autre demande est en cours sur ${device.name}." else "Refusé sur ${device.name}.")
+        remember(context, device.host, secret)
+    }
+
+    private fun remember(context: Context, host: String, secret: String) {
+        prefs(context).edit().putString("paired_tv_host", host).putString("paired_tv_token", secret)
+            .remove("remote_known").remove("remote_pushed").remove("remote_pushed_favorites").apply()
+        targetState.value = host
+        reachableState.value = true
+    }
+
+    internal const val SCAN_QUESTION = "TVSAMA-SCAN"
+    private const val SCAN_ANSWER = "TVSAMA-HERE "
+    internal const val PAIR_REQUEST = "pair_request"
+    private const val PAIR_WAIT_MS = 45_000L
+
+    internal fun deviceKind(context: Context): String = when {
+        android.os.Build.DEVICE == "desktop" -> "pc"
+        context.isTelevision() -> "tv"
+        else -> "screen"
+    }
+    internal fun pairingName(raw: String): String = raw.replace(Regex("\\p{Cntrl}"), "").trim().take(40).ifBlank { "Un téléphone" }
+    internal fun scanAnswer(name: String, kind: String): String = SCAN_ANSWER + kind + " " + pairingName(name)
+    internal fun parseScanAnswer(text: String, host: String): LanDevice? {
+        if (!text.startsWith(SCAN_ANSWER)) return null
+        val kind = text.removePrefix(SCAN_ANSWER).substringBefore(' ')
+        if (kind !in listOf("tv", "pc", "screen")) return null
+        return LanDevice(pairingName(text.removePrefix(SCAN_ANSWER).substringAfter(' ', "")), host, kind)
+    }
+    internal fun pairingToken(reply: String): String? =
+        reply.removePrefix("TOKEN ").takeIf { reply.startsWith("TOKEN ") && it.matches(Regex("[a-zA-Z0-9]{12,64}")) }
+    /** The other addresses of this device's /24 (a home Wi-Fi), for routers that drop broadcasts. */
+    internal fun subnetNeighbours(address: String?): List<String> {
+        val parts = address?.split('.')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 4 } ?: return emptyList()
+        val prefix = parts.take(3).joinToString(".")
+        return (1..254).filter { it != parts[3] }.map { "$prefix.$it" }
+    }
+
     suspend fun pair(context: Context, raw: String) {
         val uri = Uri.parse(raw)
         val web = uri.scheme == "http" && uri.port == PORT && uri.path == "/pair"
@@ -346,10 +468,7 @@ setTimeout(function(){location.href=a.href},150)</script></body></html>"""
         require((web || uri.scheme == "tvsama" && uri.host == "pair") && secret.matches(Regex("[a-zA-Z0-9]{12,64}"))) { "QR code TvSama invalide." }
         require(host.matches(Regex("[0-9.]{7,15}")) && java.net.InetAddress.getByName(host).isSiteLocalAddress) { "Ce QR code doit être renouvelé sur la télévision." }
         exchange(host, RemoteCommand(secret, "pair"))
-        prefs(context).edit().putString("paired_tv_host", host).putString("paired_tv_token", secret)
-            .remove("remote_known").remove("remote_pushed").remove("remote_pushed_favorites").apply()
-        targetState.value = host
-        reachableState.value = true
+        remember(context, host, secret)
     }
     suspend fun send(context: Context, command: RemoteCommand) {
         withTarget(context) { host -> exchange(host, command.copy(token = prefs(context).getString("paired_tv_token", "").orEmpty())) }
