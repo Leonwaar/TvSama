@@ -27,3 +27,4 @@ google-services.json
 scripts/__pycache__/
 /verification/*
 !/verification/README.md
+*.hprof

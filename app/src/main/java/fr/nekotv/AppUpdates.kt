@@ -43,7 +43,7 @@ object AppUpdates {
             if (json.optBoolean("draft") || json.optBoolean("prerelease")) return null
             val published = runCatching { Instant.parse(json.getString("published_at")) }.getOrNull() ?: return null
             val array = json.optJSONArray("assets") ?: return null
-            val apks = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter { it.optString("name").endsWith(".apk", true) }
+            val apks = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter { UpdatePackage.isAsset(it.optString("name")) }
             if (apks.isEmpty()) return null
             val asset = apks.firstOrNull { it.optString("name").contains("universal", true) } ?: apks.singleOrNull()
                 ?: return null
@@ -61,7 +61,7 @@ object AppUpdates {
     }
     internal fun shouldOffer(context: Context, release: AppRelease): Boolean {
         val prefs = context.getSharedPreferences("tvsama_updates", Context.MODE_PRIVATE)
-        val installedHash by lazy { File(context.applicationInfo.sourceDir).takeIf { it.isFile }?.let(::sha256) }
+        val installedHash by lazy { UpdatePackage.installedFingerprint(context, ::sha256) }
         val pending = prefs.getString("pending_hash", null)
         if (pending != null && pending == installedHash) {
             val publication = runCatching { Instant.parse(prefs.getString("pending_publication", "")).toEpochMilli() }.getOrNull()
@@ -93,9 +93,9 @@ object AppUpdates {
     }
     suspend fun download(context: Context, release: AppRelease): File = withContext(Dispatchers.IO) {
         check(release.assetUrl.startsWith("https://github.com/${BuildConfig.UPDATE_REPOSITORY}/releases/download/"))
-        check(release.size in 1..500_000_000) { "Taille APK invalide" }
+        check(release.size in 1..500_000_000) { "Taille ${UpdatePackage.NAME} invalide" }
         val directory = File(context.cacheDir, "updates").apply { mkdirs() }
-        val file = File(directory, "update.apk")
+        val file = File(directory, UpdatePackage.FILE_NAME)
         var url = release.assetUrl
         var downloaded = false
         repeat(6) {
@@ -108,7 +108,7 @@ object AppUpdates {
                         check(conn.responseCode == 200) { "Téléchargement : HTTP ${conn.responseCode}" }
                         conn.inputStream.use { input -> file.outputStream().use { output ->
                             val buffer = ByteArray(65536); var total = 0L
-                            while (true) { val n = input.read(buffer); if (n < 0) break; total += n; check(total <= release.size) { "APK trop volumineux" }; output.write(buffer, 0, n) }
+                            while (true) { val n = input.read(buffer); if (n < 0) break; total += n; check(total <= release.size) { "${UpdatePackage.NAME} trop volumineux" }; output.write(buffer, 0, n) }
                         } }
                         check(file.length() == release.size) { "Téléchargement incomplet" }
                         downloaded = true
@@ -118,29 +118,13 @@ object AppUpdates {
         }
         check(downloaded) { "Trop de redirections" }
         val fingerprint = sha256(file)
-        if (release.digest.startsWith("sha256:")) check(fingerprint == release.digest) { "Empreinte APK incorrecte" }
-        @Suppress("DEPRECATION")
-        val flags = PackageManager.GET_SIGNATURES
-        @Suppress("DEPRECATION")
-        val archive = context.packageManager.getPackageArchiveInfo(file.path, flags) ?: error("APK invalide")
-        check(archive.packageName == context.packageName) { "Cet APK ne correspond pas à TvSama" }
-        @Suppress("DEPRECATION")
-        val installed = context.packageManager.getPackageInfo(context.packageName, flags)
-        @Suppress("DEPRECATION")
-        check(archive.signatures?.toSet() == installed.signatures?.toSet() && !archive.signatures.isNullOrEmpty()) { "Signature incompatible avec la version installée" }
-        context.getSharedPreferences("tvsama_updates", Context.MODE_PRIVATE).edit()
-            .putString("pending_hash", fingerprint).putString("pending_publication", release.publishedAt).apply()
+        if (release.digest.startsWith("sha256:")) check(fingerprint == release.digest) { "Empreinte ${UpdatePackage.NAME} incorrecte" }
+        UpdatePackage.verify(context, file)
+        UpdatePackage.markPending(context.getSharedPreferences("tvsama_updates", Context.MODE_PRIVATE).edit()
+            .putString("pending_hash", fingerprint).putString("pending_publication", release.publishedAt)).apply()
         file
     }
-    fun install(context: Context, file: File) {
-        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
-            context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-            return
-        }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
-        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-    }
+    fun install(context: Context, file: File) = UpdatePackage.install(context, file)
 }
 
 @Composable
@@ -170,7 +154,7 @@ fun UpdatePrompt(manual: Boolean = false) {
     }
     release?.let { candidate -> AlertDialog(onDismissRequest = { if (!busy) release = null },
         title = { Text("Mise à jour ${candidate.version}") },
-        text = { Text(if (busy) "Téléchargement et vérification de l’APK…" else if (apk != null) "APK prêt. Autorisez l’installation si Android le demande, puis appuyez sur Installer." else "Une nouvelle version de TvSama est disponible. $status") },
+        text = { Text(if (busy) "Téléchargement et vérification de l’${UpdatePackage.NAME}…" else if (apk != null) UpdatePackage.READY else "Une nouvelle version de TvSama est disponible. $status") },
         confirmButton = { TextButton(enabled = !busy, onClick = {
             scope.launch {
                 busy = true

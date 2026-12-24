@@ -1,0 +1,59 @@
+# Fichiers des sources partagées (../app, ../streamflix) qui ne sont pas compilés sur le bureau.
+# Un motif par ligne, relatif à la racine des sources. Un fichier remplacé a son équivalent,
+# même paquet et même API, dans src/main/kotlin.
+
+# --- StreamFlix : interface Android d'origine, non utilisée par TvSama ---
+com/streamflixreborn/streamflix/activities/**
+com/streamflixreborn/streamflix/fragments/**
+com/streamflixreborn/streamflix/ui/**
+com/streamflixreborn/streamflix/sync/**
+com/streamflixreborn/streamflix/backup/**
+com/streamflixreborn/streamflix/adapters/viewholders/**
+com/streamflixreborn/streamflix/adapters/AppAdapter.kt
+com/streamflixreborn/streamflix/utils/PlayerGestureHelper.kt
+com/streamflixreborn/streamflix/utils/VoiceRecognitionHelper.kt
+com/streamflixreborn/streamflix/utils/SubtitleOffsetRenderersFactory.kt
+com/streamflixreborn/streamflix/utils/WatchNextUtils.kt
+com/streamflixreborn/streamflix/utils/CustomTabHelper.kt
+com/streamflixreborn/streamflix/utils/ArtworkLoader.kt
+com/streamflixreborn/streamflix/utils/ArtworkRepair.kt
+com/streamflixreborn/streamflix/utils/InAppUpdater.kt
+com/streamflixreborn/streamflix/utils/ThemeManager.kt
+com/streamflixreborn/streamflix/utils/AppLanguageManager.kt
+com/streamflixreborn/streamflix/utils/LoggingUtils.kt
+com/streamflixreborn/streamflix/utils/QrUtils.kt
+com/streamflixreborn/streamflix/utils/PlaylistUtils.kt
+com/streamflixreborn/streamflix/utils/ParentalControlUtils.kt
+com/streamflixreborn/streamflix/utils/CacheUtils.kt
+com/streamflixreborn/streamflix/utils/BypassWebSocketServer.kt
+com/streamflixreborn/streamflix/utils/BypassWebSocketClient.kt
+com/streamflixreborn/streamflix/utils/BypassWebSocketEndpointHelper.kt
+com/streamflixreborn/streamflix/utils/WebSocketBypassTestHelper.kt
+com/streamflixreborn/streamflix/utils/HomeCacheStore.kt
+com/streamflixreborn/streamflix/utils/EpisodeManager.kt
+com/streamflixreborn/streamflix/utils/UserDataCache.kt
+com/streamflixreborn/streamflix/utils/SubDL.kt
+
+# --- StreamFlix : remplacés (src/main/kotlin, même API) ---
+com/streamflixreborn/streamflix/database/MediaDatabase.kt
+com/streamflixreborn/streamflix/database/AniWorldDatabase.kt
+com/streamflixreborn/streamflix/database/SerienStreamDatabase.kt
+com/streamflixreborn/streamflix/utils/Extensions.kt
+com/streamflixreborn/streamflix/utils/AnimeOnlineNinjaCronetClient.kt
+
+# --- TvSama : écrans Android non utilisés ---
+fr/nekotv/downloads/DownloadOptionsDialogFragment.kt
+fr/nekotv/downloads/LibraryViewModel.kt
+fr/nekotv/downloads/LibraryScreen.kt
+
+# --- TvSama : remplacés (lecteur, caméra, Cast, téléchargements Media3) ---
+fr/nekotv/Playback.kt
+fr/nekotv/TvPlayerView.kt
+fr/nekotv/SegmentTimeBar.kt
+fr/nekotv/AudioLeveler.kt
+fr/nekotv/PlaybackCache.kt
+fr/nekotv/downloads/DownloadFinalizer.kt
+fr/nekotv/PairQrScannerActivity.kt
+fr/nekotv/CastOptions.kt
+fr/nekotv/UpdatePackage.kt
+fr/nekotv/AppFont.kt

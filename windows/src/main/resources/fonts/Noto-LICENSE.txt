@@ -1,0 +1,5 @@
+Noto Sans Symbols, Noto Sans Symbols 2, Noto Sans Math
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+The full license text is in Roboto-LICENSE.txt (same license) and at https://openfontlicense.org
