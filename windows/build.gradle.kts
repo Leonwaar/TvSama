@@ -616,24 +616,19 @@ tasks.register<Exec>("windowsInstaller") {
     outputs.file(File(windowsBuild, "TvSama-$version-windows-setup.exe"))
 }
 
-// Un seul .exe, sans installation (packaging/TvSama-portable.iss). L'identifiant de compilation
-// (empreinte du jar de l'application) sépare les versions décompressées sur le PC.
-tasks.register<Exec>("windowsPortable") {
+// Version portable : un zip du dossier de l'application, à décompresser une fois. TvSama.exe se
+// lance ensuite sur place, sans rien extraire ; portable.txt garde les données dans data/.
+tasks.register<Zip>("windowsPortable") {
     group = "distribution"
-    description = "Version portable : build/windows/TvSama-<version>-windows-portable.exe."
-    dependsOn(windowsImageTask, windowsInnoSetup)
-    inputs.dir(windowsImage)
-    inputs.file(file("packaging/TvSama-portable.iss"))
-    val version = appVersionName.substringBefore('-')
-    val numeric = Regex("\\d+").findAll(version).map { it.value }.toList().let { (it + listOf("0", "0", "0", "0")).take(4).joinToString(".") }
-    val iscc = providers.gradleProperty("innoCompiler").orNull ?: if (hostWindows) "ISCC.exe" else innoCompiler.absolutePath
-    doFirst {
-        val jar = File(windowsImage, "app").listFiles()!!.first { it.name.startsWith("TvSama-Windows-") && it.name.endsWith(".jar") }
-        val id = MessageDigest.getInstance("SHA-256").digest(jar.readBytes()).take(6).joinToString("") { "%02x".format(it) }
-        windowsTool(iscc, "/Q", "/DAppVersion=$version", "/DAppVersionNumeric=$numeric", "/DPortableId=$version-$id",
-            "/DImageDir=${winPath(windowsImage)}", "/DOutputDir=${winPath(windowsBuild)}", winPath(file("packaging/TvSama-portable.iss")))
+    description = "Version portable : build/windows/TvSama-<version>-windows-portable.zip."
+    dependsOn(windowsImageTask)
+    destinationDirectory.set(windowsBuild)
+    archiveFileName.set("TvSama-${appVersionName.substringBefore('-')}-windows-portable.zip")
+    from(windowsImage) { into("TvSama") }
+    from(file("packaging/portable.txt")) {
+        into("TvSama")
+        filter { line -> line + "\r" }
     }
-    outputs.file(File(windowsBuild, "TvSama-$version-windows-portable.exe"))
 }
 
 // ---- Version Linux portable : une AppImage (un seul fichier, sans installation) ----

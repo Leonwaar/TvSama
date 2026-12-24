@@ -11,14 +11,15 @@ et les téléchargements sont donc ceux de la télévision.
 - `TvSama-X.Y.Z-windows-setup.exe` : installation par utilisateur dans
   `%LOCALAPPDATA%\Programs\TvSama`, sans droits administrateur, avec un raccourci dans le menu
   Démarrer (et sur le bureau, en option) et les liens `tvsama://` du QR de la télécommande.
-- `TvSama-X.Y.Z-windows-portable.exe` : la même application en un seul fichier, sans
-  installation. Au premier lancement, elle se décompresse une fois dans
-  `%LOCALAPPDATA%\TvSama\portable` (fenêtre « Premier lancement ») ; ensuite, l'exe l'ouvre
-  directement. Ni raccourci, ni registre, ni désinstallation : supprimer l'exe et ce dossier
-  suffit. Sa mise à jour remplace l'exe sur place, sous le même nom.
+- `TvSama-X.Y.Z-windows-portable.zip` : la même application, sans installation. Décompressez
+  le zip une fois (clic droit > Extraire tout), puis lancez `TvSama\TvSama.exe` : elle s'ouvre
+  sur place, sans rien extraire ni installer. Ses données sont dans `TvSama\data`, à côté de
+  l'exe (le dossier entier s'emporte sur une clé USB) ; au premier lancement, celles d'une copie
+  installée sont reprises. Ni raccourci, ni registre : supprimer le dossier suffit. Sa mise à
+  jour remplace l'application dans le dossier et garde `data`.
 
-Les données (bibliothèque, réglages, téléchargements, cookies des sites validés) sont dans
-`%APPDATA%\TvSama`. La désinstallation les conserve.
+Les données de la version installée (bibliothèque, réglages, téléchargements, cookies des sites
+validés) sont dans `%APPDATA%\TvSama`. La désinstallation les conserve.
 
 Les mises à jour suivent le même principe qu'Android : l'application trouve l'installateur
 Windows dans la dernière release GitHub, le télécharge, vérifie son empreinte, puis se ferme le
@@ -69,7 +70,7 @@ Prérequis : JDK 17. Depuis le dossier `TvSama_fixed/` :
 ./gradlew -p windows run                  # lancer sur ce PC (Windows ou Linux)
 ./gradlew -p windows test                 # tests du bureau
 ./gradlew -p windows windowsInstaller     # build/windows/TvSama-X.Y.Z-windows-setup.exe
-./gradlew -p windows windowsPortable      # build/windows/TvSama-X.Y.Z-windows-portable.exe
+./gradlew -p windows windowsPortable      # build/windows/TvSama-X.Y.Z-windows-portable.zip
 ./gradlew -p windows windowsImage         # build/windows/image/TvSama, sans archive
 ```
 
@@ -140,11 +141,9 @@ Windows qu'il contient :
   l'installateur Windows plutôt que l'APK, « Mettre à jour » télécharge (redirection vers le
   serveur des fichiers), vérifie, ferme TvSama, Inno Setup installe et relance, et la nouvelle
   version ne repropose pas la release ;
-- version portable : premier lancement sans assistant (décompression en une quinzaine de
-  secondes, puis l'application s'ouvre), relance en une seconde ; bibliothèque, historique et
-  recherches récentes conservés d'un lancement à l'autre ; mise à jour depuis une release
-  simulée : l'exe est remplacé sur place sous le même nom, l'ancienne version décompressée est
-  supprimée, l'application se relance avec les mêmes données et ne repropose pas la release ;
+- version portable (zip) : TvSama.exe se lance sur place depuis le dossier décompressé, sans
+  extraction ; données dans data/ à côté de l'exe, reprises d'une copie installée au premier
+  lancement ; mise à jour : l'application du dossier est remplacée, data/ reste ;
 - jumelage par QR : le QR affiché par l'exe, lu comme par un appareil photo, ouvre la page de
   l'exe dans le navigateur Android (Waydroid), qui lance TvSama ; la page Télécommande affiche
   « Télévision connectée » avec l'historique de l'exe, et « Reprendre sur la télévision » lance

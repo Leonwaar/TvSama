@@ -53,11 +53,9 @@ private const val TV_HEIGHT_DP = 540f
 
 fun main(args: Array<String>) {
     System.setProperty("file.encoding", "UTF-8")
-    // Version portable : l'exe qui a lancé l'application (sa mise à jour le remplace sur place).
-    args.firstOrNull { it.startsWith("--portable=") }?.substringAfter('=')?.trim('"')?.takeIf { it.isNotBlank() }
-        ?.let { System.setProperty("tvsama.portable", it) }
     System.setProperty("skiko.renderApi", System.getProperty("skiko.renderApi") ?: if (Paths.isWindows()) "DIRECT3D" else "OPENGL")
     Paths.root()
+    Paths.portableDir()?.let(fr.nekotv.PortableUpdate::cleanUp)
     CrashReports.install()
     NativeLibraries.install()
     DesktopRuntime.versionName = fr.nekotv.BuildConfig.VERSION_NAME
@@ -112,6 +110,14 @@ fun main(args: Array<String>) {
             DisposableEffect(window) {
                 DesktopRuntime.minimizer = { state.isMinimized = true }
                 DesktopIntegration.attach(window)
+                WindowFrame.apply(window)
+                // Le cadre est recréé en plein écran et en image dans l'image : on le repeint.
+                val reframe = object : java.awt.event.WindowAdapter() {
+                    override fun windowOpened(e: WindowEvent?) = WindowFrame.apply(window)
+                    override fun windowStateChanged(e: WindowEvent?) = WindowFrame.apply(window)
+                }
+                window.addWindowListener(reframe)
+                window.addWindowStateListener(reframe)
                 window.toFront()
                 window.requestFocus()
                 val focus = object : WindowFocusListener {
@@ -130,6 +136,8 @@ fun main(args: Array<String>) {
                 java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(keys)
                 onDispose {
                     window.removeWindowFocusListener(focus)
+                    window.removeWindowListener(reframe)
+                    window.removeWindowStateListener(reframe)
                     java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(keys)
                 }
             }

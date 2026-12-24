@@ -384,6 +384,8 @@ private fun TvSamaApp() {
     var offlineItems by remember { mutableStateOf(emptyList<fr.nekotv.downloads.DownloadItem>()) }
     var offlineIndex by remember { mutableIntStateOf(0) }
     var playerControlsVisible by remember { mutableStateOf(true) }
+    // Focus dans le bandeau des sources : il reste affiché même quand les commandes se cachent.
+    var sourceStripFocused by remember { mutableStateOf(false) }
     LaunchedEffect(page == Page.PLAYER, selected?.id) {
         val watched = selected
         if (page == Page.PLAYER && watched != null && watched.tag != "Flux personnel") noteTaste(watched, TasteProfile.Signal.WATCH)
@@ -1310,45 +1312,10 @@ private fun TvSamaApp() {
       CompositionLocalProvider(LocalTitleLanguage provides language, ProviderAvailabilityRevision provides providerRevision) {
         if (page == Page.PLAYER && source != null && (pairedHost == null || receivedPlayback || castTarget == "here")) {
             Column(Modifier.fillMaxSize().then(if (inPip) Modifier else Modifier.safeDrawingPadding())) {
-                if (!inPip && !isFullscreen && playerControlsVisible && sources.size > 1) WheelLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                    items(sources) { candidate ->
-                        val isSelected = candidate.url == source?.url
-                        val selectedQuality = if (isSelected && currentQuality != "Détection…") currentQuality else candidate.quality
-                        val langColor = when (candidate.language) {
-                            "VF" -> Aqua
-                            "VOSTFR" -> Violet
-                            "VO" -> Coral
-                            else -> Muted
-                        }
-                        val badge = when (candidate.language) {
-                            "VF" -> "VF"
-                            "VOSTFR" -> "VOSTFR"
-                            "VO" -> "VO"
-                            else -> candidate.language
-                        }
-                        Column(modifier = Modifier.widthIn(min = 200.dp)) {
-                            Action("${candidate.provider} · $selectedQuality · ${when (candidate.mimeType) { "application/x-bittorrent" -> candidate.seeders.takeIf { it >= 0 }?.let { "$it pairs" } ?: "pairs ?"; VIDRIFT_MIME_TYPE -> "Vidrift"; else -> candidate.latencyMs.takeIf { it > 0 }?.let { "$it ms" } ?: "?" }}", selected = isSelected, primary = isSelected) {
-                                startPlayback(candidate)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                                Box(modifier = Modifier.width(if (badge == "VOSTFR") 48.dp else 34.dp).height(28.dp)
-                                    .clip(RoundedCornerShape(4.dp)).background(langColor.copy(alpha = 0.9f))
-                                    .semantics { contentDescription = "Version $badge" }, contentAlignment = Alignment.Center) {
-                                    Text(badge, color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                }
-                                if (candidate.mimeType == "application/x-bittorrent") {
-                                    Box(modifier = Modifier.width(34.dp).height(28.dp).clip(RoundedCornerShape(4.dp))
-                                        .background(Gold.copy(alpha = 0.9f)).semantics { contentDescription = "Torrent" }, contentAlignment = Alignment.Center) {
-                                        Text("BT", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                Spacer(modifier = Modifier.weight(1f))
-                                // Bouton "i" supprimé : il générait des sources d'information qui
-                                // surchargeaient l'écran de lecture, surtout sur les faibles configs.
-                            }
-                        }
-                    }
-                }
+                val sourceStripAllowed = !inPip && !isFullscreen && sources.size > 1
+                LaunchedEffect(sourceStripAllowed) { if (!sourceStripAllowed) sourceStripFocused = false }
+                if (sourceStripAllowed && (playerControlsVisible || sourceStripFocused))
+                    PlayerSourceStrip(sources, source, currentQuality, onFocusInside = { sourceStripFocused = it }) { startPlayback(it) }
                 // Shown in full screen too: phones always play there and only saw a black picture.
                 if (!inPip && playerError.isNotBlank()) {
                     Text(playerError, color = Color(0xFFFFB4AB), modifier = Modifier.padding(12.dp))

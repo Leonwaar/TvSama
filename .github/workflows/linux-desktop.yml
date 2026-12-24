@@ -84,6 +84,13 @@ jobs:
           path: windows/build/linux/TvSama-*-linux-x86_64.AppImage
           if-no-files-found: error
 
+      # Essais du lecteur, pour les rejouer sur d'autres distributions avec le Java de l'AppImage.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TvSama-linux-essais
+          path: windows/build/classes/kotlin/test
+          retention-days: 3
+
       - name: Joindre à la release
         if: github.event_name == 'release'
         env:
@@ -111,3 +118,39 @@ jobs:
           xvfb-run -a -s "-screen 0 1920x1080x24" timeout 90 "./$app" > app.log 2>&1 || true
           grep -aiE "exception|error" app.log | head -20 || true
           test -d "$XDG_DATA_HOME/TvSama/databases"
+
+  # Ubuntu 26.04 : les bibliothèques laissées au système doivent y exister sous le même nom, et le
+  # lecteur doit sortir des images (H.264, HEVC 10 bits des torrents), pas seulement le son.
+  essai-26-04:
+    needs: linux
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TvSama-linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: TvSama-linux-essais
+          path: essais
+      - name: Bibliothèques et lecture sur Ubuntu 26.04
+        run: |
+          apt-get update -q
+          # Ce qu'un bureau Ubuntu fournit toujours (GTK, son, graphismes, TLS), plus ffmpeg pour les vidéos d'essai.
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends libgtk-3-0t64 libpulse0 libasound2t64 \
+            libgl1 libegl1 libva2 libva-drm2 libvdpau1 libgnutls30t64 libssl3t64 libsqlite3-0 libcurl4t64 libarchive13t64 \
+            libsystemd0 libudev1 libdbus-1-3 ffmpeg > /dev/null
+          app=$(ls TvSama-*-linux-x86_64.AppImage); chmod +x "$app"; "./$app" --appimage-extract > /dev/null
+          dir=$PWD/squashfs-root
+          missing=$(find "$dir/vlc" -name '*.so*' -type f | while read -r f; do LD_LIBRARY_PATH="$dir/vlc:$dir/vlc/lib" ldd "$f" 2>/dev/null | grep "not found" | sed "s|^|$(basename "$f"): |"; done | sort -u)
+          if [ -n "$missing" ]; then echo "::error::Bibliothèques absentes d'Ubuntu 26.04"; echo "$missing"; exit 1; fi
+          echo "toutes les dépendances de libVLC sont présentes"
+          ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=440 -t 10 -c:v libx264 -pix_fmt yuv420p -c:a aac h264.mp4
+          ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=24 -f lavfi -i sine=frequency=440 -t 10 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -c:a aac hevc10.mkv
+          for v in h264.mp4 hevc10.mkv; do
+            LD_LIBRARY_PATH="$dir/vlc:$dir/vlc/lib" VLC_PLUGIN_PATH="$dir/vlc/plugins" timeout -k 15 120 "$dir/runtime/bin/java" "-Dtvsama.vlc=$dir/vlc" -Dtvsama.debugPlayer=2 -Djava.awt.headless=true \
+              -cp "essais:$dir/app/*" fr.nekotv.desktop.player.PlayerSmokeKt "$PWD/$v" 8000 > "$v.log" 2>&1 \
+              || { echo "::error::$v : pas d'image"; grep -a "cannot load module\|not supported\|\[essai\]" "$v.log" | head -20; exit 1; }
+            grep -a '\[essai\]' "$v.log"
+          done

@@ -9,30 +9,36 @@ import java.io.File
 /**
  * Paquet de mise à jour du PC, joint à la même release GitHub que l'APK :
  * - Windows : l'installateur TvSama-<version>-windows-setup.exe, qui remplace l'application en
- *   place (même AppId) puis la relance, ou l'exe portable TvSama-<version>-windows-portable.exe ;
+ *   place (même AppId) puis la relance, ou le zip portable TvSama-<version>-windows-portable.zip,
+ *   recopié dans le dossier de la version portable (ses données, dans data/, restent) ;
  * - Linux : l'AppImage TvSama-<version>-linux-x86_64.AppImage, remplacée sur place.
  */
 internal object UpdatePackage {
-    /** Version portable (un seul .exe) : le fichier lancé, remplacé sur place par sa mise à jour. */
-    internal val portableExe: File? get() = System.getProperty("tvsama.portable")?.let(::File)?.takeIf { it.isFile }
+    /** Version portable : le dossier de TvSama.exe (marqué par portable.txt). */
+    internal val portableDir: File? get() = Paths.portableDir()
 
     /** AppImage lancée (le runtime AppImage donne son chemin dans APPIMAGE) ; null hors AppImage. */
     internal val appImage: File? get() = if (Paths.isWindows()) null
         else (System.getProperty("tvsama.appimage") ?: System.getenv("APPIMAGE"))?.let(::File)?.takeIf { it.isFile }
 
-    /** Un seul fichier, remplacé sur place : exe portable ou AppImage. */
-    private val singleFile: File? get() = portableExe ?: appImage
+    /** Mise à jour sans installateur : dossier portable ou AppImage. */
+    private val inPlace: Boolean get() = portableDir != null || appImage != null
 
-    val NAME get() = if (singleFile != null) "application" else "installateur"
-    val FILE_NAME get() = if (Paths.isWindows()) "TvSama-update.exe" else "TvSama-update.AppImage"
-    val READY get() = if (singleFile != null) "Nouvelle version prête. TvSama va se relancer."
+    val NAME get() = if (inPlace) "application" else "installateur"
+    val FILE_NAME get() = when {
+        !Paths.isWindows() -> "TvSama-update.AppImage"
+        portableDir != null -> "TvSama-update.zip"
+        else -> "TvSama-update.exe"
+    }
+    val READY get() = if (inPlace) "Nouvelle version prête. TvSama va se relancer."
         else "Installateur prêt. TvSama se fermera pendant l’installation puis se relancera."
 
-    /** L'installateur, l'exe portable ou l'AppImage : chaque version se met à jour avec son paquet. */
-    fun isAsset(name: String) = if (Paths.isWindows()) isAsset(name, portableExe != null)
+    /** L'installateur, le zip portable ou l'AppImage : chaque version se met à jour avec son paquet. */
+    fun isAsset(name: String) = if (Paths.isWindows()) isAsset(name, portableDir != null)
         else appImage != null && isLinuxAsset(name)
-    internal fun isAsset(name: String, portable: Boolean) = name.endsWith(".exe", true) && name.contains("windows", true) &&
-        name.contains(if (portable) "portable" else "setup", true)
+    internal fun isAsset(name: String, portable: Boolean) =
+        if (portable) name.endsWith("-windows-portable.zip", true) && name.startsWith("TvSama", true)
+        else name.endsWith(".exe", true) && name.contains("windows", true) && name.contains("setup", true)
     internal fun isLinuxAsset(name: String) = name.endsWith(".AppImage") && name.contains("linux", true) && name.contains("x86_64")
 
     /**
@@ -49,8 +55,8 @@ internal object UpdatePackage {
     }
 
     /**
-     * Empreinte du paquet qui a installé (ou décompressé) cette copie : l'installateur et l'exe
-     * portable l'écrivent dans package.sha256, à côté de TvSama.exe. Comme l'APK sur Android, elle
+     * Empreinte du paquet qui a installé cette copie : l'installateur et la mise à jour de la
+     * version portable l'écrivent dans package.sha256, à côté de TvSama.exe. Comme l'APK sur Android, elle
      * vaut celle du fichier de la release quand c'est la même version.
      */
     internal fun packageFingerprint(appDir: File? = DesktopRuntime.executable?.parentFile): String? =
@@ -63,7 +69,19 @@ internal object UpdatePackage {
     fun markPending(editor: SharedPreferences.Editor): SharedPreferences.Editor =
         editor.putLong("pending_built_at", BuildConfig.BUILT_AT_MILLIS)
 
-    fun verify(context: Context, file: File) = if (Paths.isWindows()) verifyInstaller(file) else verifyAppImage(file)
+    fun verify(context: Context, file: File) = when {
+        !Paths.isWindows() -> verifyAppImage(file)
+        portableDir != null -> verifyPortableZip(file)
+        else -> verifyInstaller(file)
+    }
+
+    /** Zip de la version portable : un dossier TvSama/ avec TvSama.exe, sa marque et l'application. */
+    internal fun verifyPortableZip(file: File) {
+        val names = runCatching { java.util.zip.ZipFile(file).use { zip -> zip.entries().asSequence().map { it.name }.toSet() } }
+            .getOrElse { throw IllegalStateException("Version portable invalide") }
+        check(names.all { PortableUpdate.safeEntry(it) != null }) { "Version portable invalide" }
+        check(listOf("TvSama/TvSama.exe", "TvSama/${Paths.PORTABLE_MARK}", "TvSama/app/TvSama.cfg").all { it in names }) { "Version portable invalide" }
+    }
 
     internal fun verifyInstaller(file: File) {
         // Exécutable Windows (en-tête MZ puis signature PE) et installateur Inno Setup.
@@ -84,7 +102,7 @@ internal object UpdatePackage {
     fun install(context: Context, file: File) {
         appImage?.let { image -> replacePortable(file, image); return }
         check(Paths.isWindows()) { "L’installateur ne s’ouvre que sous Windows" }
-        portableExe?.let { exe -> replacePortable(file, exe); return }
+        portableDir?.let { dir -> PortableUpdate.start(file, dir); return }
         // Inno Setup attend la fermeture de TvSama (CloseApplications), installe sans questions et
         // relance l'application (entrée [Run] sans skipifsilent).
         ProcessBuilder(file.absolutePath, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
@@ -92,11 +110,7 @@ internal object UpdatePackage {
         DesktopRuntime.post { DesktopRuntime.exitApplication?.invoke() }
     }
 
-    /**
-     * L'exe portable ne tourne plus (il a lancé l'application puis s'est fermé) : on le remplace par
-     * la nouvelle version, au même endroit et sous le même nom, puis on la lance. Elle se décompresse
-     * à côté de l'ancienne, qu'elle supprime ensuite.
-     */
+    /** AppImage : le fichier lancé est remplacé par la nouvelle version, sous le même nom, puis relancé. */
     internal fun replacePortable(file: File, exe: File, launch: Boolean = true) {
         val next = File(exe.parentFile, exe.name + ".nouveau")
         try {
@@ -105,7 +119,7 @@ internal object UpdatePackage {
             java.nio.file.Files.move(next.toPath(), exe.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         } catch (e: Exception) {
             next.delete()
-            throw IllegalStateException("Impossible de remplacer ${exe.name} (dossier protégé ?) : téléchargez la nouvelle version portable.", e)
+            throw IllegalStateException("Impossible de remplacer ${exe.name} (dossier protégé ?) : téléchargez la nouvelle version.", e)
         }
         if (!launch) return
         ProcessBuilder(exe.absolutePath).directory(exe.parentFile).start()

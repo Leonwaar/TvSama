@@ -1,0 +1,12 @@
+TvSama, version portable
+========================
+
+Rien à installer : lancez TvSama.exe depuis ce dossier.
+
+- Vos données (bibliothèque, réglages, historique, téléchargements) sont dans le dossier « data »,
+  à côté de TvSama.exe. Copiez le dossier entier pour emporter TvSama sur une clé USB.
+- Au premier lancement, la bibliothèque et les réglages d'une copie installée de TvSama sont repris.
+- Les mises à jour remplacent l'application dans ce dossier et gardent « data ».
+- Pour supprimer TvSama, supprimez ce dossier.
+
+Ce fichier marque la version portable : ne le supprimez pas.
