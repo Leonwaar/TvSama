@@ -230,14 +230,16 @@ fun TvSamaPlayer(
                     )
                 } else {
                     failure = "Impossible de démarrer le torrent"
+                    crashLog("Torrent", "$failure (état ${torrentSession.state.value})")
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 failure = "Erreur de chargement du torrent : ${e.message}"
-                if (BuildConfig.DEBUG) android.util.Log.w("TvSamaPlayer", failure.orEmpty())
+                crashLog("Torrent", failure.orEmpty(), e)
             } catch (e: Error) {
                 failure = "Erreur système du lecteur torrent (problème de bibliothèque). Réessayez ou choisissez une autre source."
+                crashLog("Torrent", failure.orEmpty(), e)
             }
             resolving = false
         }
