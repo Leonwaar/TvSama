@@ -118,8 +118,8 @@ Android 6.0 ou plus récent, sur Android TV, box, vidéoprojecteur ou téléphon
 ### Windows
 
 Téléchargez `TvSama-X.Y.Z-windows-setup.exe` et lancez-le : l'installation se fait pour
-l'utilisateur, sans droits administrateur. Il existe aussi une version portable
-(`TvSama-X.Y.Z-windows-portable.zip`), à décompresser n'importe où. Windows 10 ou 11, 64 bits.
+l'utilisateur, sans droits administrateur. Sans installation : `TvSama-X.Y.Z-windows-portable.exe`,
+un seul fichier à lancer depuis n'importe où. Windows 10 ou 11, 64 bits.
 C'est la même application qu'à la télévision ; le clavier tient lieu de télécommande
 (flèches, Entrée, Échap pour Retour, F11 pour le plein écran). Détails dans
 [windows/README.md](windows/README.md).

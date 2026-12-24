@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -603,11 +604,22 @@ tasks.register<Exec>("windowsInstaller") {
     outputs.file(File(windowsBuild, "TvSama-$version-windows-setup.exe"))
 }
 
-tasks.register<Zip>("windowsPortable") {
+// Un seul .exe, sans installation (packaging/TvSama-portable.iss). L'identifiant de compilation
+// (empreinte du jar de l'application) sépare les versions décompressées sur le PC.
+tasks.register<Exec>("windowsPortable") {
     group = "distribution"
-    description = "Version portable : build/windows/TvSama-<version>-windows-portable.zip."
-    dependsOn(windowsImageTask)
-    from(windowsImage) { into("TvSama") }
-    destinationDirectory.set(windowsBuild)
-    archiveFileName.set("TvSama-${appVersionName.substringBefore('-')}-windows-portable.zip")
+    description = "Version portable : build/windows/TvSama-<version>-windows-portable.exe."
+    dependsOn(windowsImageTask, windowsInnoSetup)
+    inputs.dir(windowsImage)
+    inputs.file(file("packaging/TvSama-portable.iss"))
+    val version = appVersionName.substringBefore('-')
+    val numeric = Regex("\\d+").findAll(version).map { it.value }.toList().let { (it + listOf("0", "0", "0", "0")).take(4).joinToString(".") }
+    val iscc = providers.gradleProperty("innoCompiler").orNull ?: if (hostWindows) "ISCC.exe" else innoCompiler.absolutePath
+    doFirst {
+        val jar = File(windowsImage, "app").listFiles()!!.first { it.name.startsWith("TvSama-Windows-") && it.name.endsWith(".jar") }
+        val id = MessageDigest.getInstance("SHA-256").digest(jar.readBytes()).take(6).joinToString("") { "%02x".format(it) }
+        windowsTool(iscc, "/Q", "/DAppVersion=$version", "/DAppVersionNumeric=$numeric", "/DPortableId=$version-$id",
+            "/DImageDir=${winPath(windowsImage)}", "/DOutputDir=${winPath(windowsBuild)}", winPath(file("packaging/TvSama-portable.iss")))
+    }
+    outputs.file(File(windowsBuild, "TvSama-$version-windows-portable.exe"))
 }

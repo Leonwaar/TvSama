@@ -52,6 +52,9 @@ private const val TV_HEIGHT_DP = 540f
 
 fun main(args: Array<String>) {
     System.setProperty("file.encoding", "UTF-8")
+    // Version portable : l'exe qui a lancé l'application (sa mise à jour le remplace sur place).
+    args.firstOrNull { it.startsWith("--portable=") }?.substringAfter('=')?.trim('"')?.takeIf { it.isNotBlank() }
+        ?.let { System.setProperty("tvsama.portable", it) }
     System.setProperty("skiko.renderApi", System.getProperty("skiko.renderApi") ?: if (Paths.isWindows()) "DIRECT3D" else "OPENGL")
     Paths.root()
     CrashReports.install()
