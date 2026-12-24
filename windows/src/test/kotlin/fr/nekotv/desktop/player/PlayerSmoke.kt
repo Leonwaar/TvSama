@@ -20,13 +20,15 @@ fun main(args: Array<String>) {
         org.jetbrains.skiko.Library.load(); println("[essai] skiko chargé")
     }
     val engine = VlcEngine(false)
+    var frames = false
+    engine.addListener(object : VlcEngine.Listener { override fun onFirstFrame() { frames = true } })
     val source = args[0]
     engine.setMedia(if (source.startsWith("http")) source else Vlc.mrl(java.io.File(source)), emptyList(), 0)
     engine.play(); engine.prepare()
     Thread.sleep(args.getOrNull(1)?.toLong() ?: 10_000)
     val position = engine.currentPosition
-    println("[essai] position=$position durée=${engine.duration}")
+    println("[essai] position=$position durée=${engine.duration} image=$frames")
     engine.release()
-    // La lecture doit avancer : moins de 2 s lues en 10 s, c'est un échec.
-    exitProcess(if (position >= 2_000) 0 else 1)
+    // La lecture doit avancer (au moins 2 s lues) et sortir des images : le son seul est un échec.
+    exitProcess(if (position >= 2_000 && frames) 0 else 1)
 }

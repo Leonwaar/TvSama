@@ -47,6 +47,6 @@ internal object PlaybackGuard {
         val home = System.getProperty("user.home")?.let(::File)
         return listOf(System.getProperty("user.dir")?.let(::File), System.getProperty("java.io.tmpdir")?.let(::File),
             home?.let { File(it, "Downloads") }, home?.let { File(it, "Desktop") },
-            System.getProperty("tvsama.portable")?.let { File(it).parentFile })
+            Paths.portableDir())
     }
 }

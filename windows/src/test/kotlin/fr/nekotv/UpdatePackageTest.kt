@@ -19,10 +19,44 @@ class UpdatePackageTest {
         assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows-portable.exe", portable = false))
     }
 
-    @Test fun laVersionPortablePrendL_exePortable() {
-        assertTrue(UpdatePackage.isAsset("TvSama-1.24.2-windows-portable.exe", portable = true))
-        assertFalse(UpdatePackage.isAsset("TvSama-1.24.2-windows-setup.exe", portable = true))
-        assertFalse(UpdatePackage.isAsset("TvSama-1.24.2-windows-portable.zip", portable = true))
+    @Test fun laVersionPortablePrendLeZipPortable() {
+        assertTrue(UpdatePackage.isAsset("TvSama-2.0.1-windows-portable.zip", portable = true))
+        assertFalse(UpdatePackage.isAsset("TvSama-2.0.1-windows-setup.exe", portable = true))
+        assertFalse(UpdatePackage.isAsset("TvSama-2.0.0-windows-portable.exe", portable = true))
+    }
+
+    private fun portableZip(vararg names: String): File = File.createTempFile("portable", ".zip").apply {
+        deleteOnExit()
+        java.util.zip.ZipOutputStream(outputStream()).use { zip ->
+            names.forEach { zip.putNextEntry(java.util.zip.ZipEntry(it)); zip.write(it.toByteArray()); zip.closeEntry() }
+        }
+    }
+
+    @Test fun verifieLeZipPortable() {
+        val good = arrayOf("TvSama/TvSama.exe", "TvSama/portable.txt", "TvSama/app/TvSama.cfg", "TvSama/app/a.jar")
+        UpdatePackage.verifyPortableZip(portableZip(*good))
+        assertFailsWith<IllegalStateException> { UpdatePackage.verifyPortableZip(portableZip("TvSama/TvSama.exe")) }
+        assertFailsWith<IllegalStateException> { UpdatePackage.verifyPortableZip(portableZip(*good, "TvSama/../../evil.dll")) }
+        assertFailsWith<IllegalStateException> { UpdatePackage.verifyPortableZip(File.createTempFile("pas", ".zip").apply { writeText("x") }) }
+    }
+
+    /** Mise à jour du dossier portable : l'application est remplacée, data/ et les fichiers de l'utilisateur restent. */
+    @Test fun miseAJourDuDossierPortable() {
+        val dir = kotlin.io.path.createTempDirectory("portable").toFile()
+        File(dir, "TvSama.exe").writeText("ancienne")
+        File(dir, "app").mkdirs(); File(dir, "app/vieux.jar").writeText("v"); File(dir, "app/TvSama.cfg").writeText("ancienne")
+        File(dir, "data/shared_prefs").mkdirs(); File(dir, "data/shared_prefs/library.json").writeText("ma bibliothèque")
+        val zip = portableZip("TvSama/TvSama.exe", "TvSama/portable.txt", "TvSama/app/TvSama.cfg", "TvSama/app/neuf.jar", "TvSama/runtime/bin/javaw.exe")
+        val image = PortableUpdate.start(zip, dir, launch = false)
+        assertTrue(File(image, UpdatePackage.PACKAGE_HASH).readText().matches(Regex("[0-9a-f]{64}")))
+        PortableUpdate.apply(image, dir)
+        kotlin.test.assertEquals("TvSama/TvSama.exe", File(dir, "TvSama.exe").readText())
+        assertTrue(File(dir, "app/neuf.jar").isFile)
+        assertFalse(File(dir, "app/vieux.jar").exists())
+        assertTrue(File(dir, "runtime/bin/javaw.exe").isFile)
+        kotlin.test.assertEquals("ma bibliothèque", File(dir, "data/shared_prefs/library.json").readText())
+        assertFalse(File(dir, PortableUpdate.PREVIOUS).exists())
+        dir.deleteRecursively()
     }
 
     @Test fun l_empreinteDuPaquetInstalleEstCelleDeLaRelease() {
@@ -36,9 +70,9 @@ class UpdatePackageTest {
         dir.deleteRecursively()
     }
 
-    @Test fun remplaceL_exePortableSurPlace() {
+    @Test fun remplaceL_appImageSurPlace() {
         val dir = kotlin.io.path.createTempDirectory("portable").toFile()
-        val exe = File(dir, "TvSama-1.24.1-windows-portable.exe").apply { writeText("ancienne") }
+        val exe = File(dir, "TvSama-2.0.1-linux-x86_64.AppImage").apply { writeText("ancienne") }
         val update = File(dir, "telechargement.exe").apply { writeText("nouvelle") }
         UpdatePackage.replacePortable(update, exe, launch = false)
         kotlin.test.assertEquals("nouvelle", exe.readText())

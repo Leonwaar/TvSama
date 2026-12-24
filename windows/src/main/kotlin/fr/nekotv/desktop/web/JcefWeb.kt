@@ -89,6 +89,13 @@ object JcefWeb : DesktopWeb.Factory {
         if (app != null) syncCookiesToBrowser()
     }
 
+    /**
+     * Linux : Chromium toujours en X11, comme la fenêtre Java (Xwayland). Dans une session Wayland
+     * (Ubuntu par défaut), il choisissait Wayland : il ne pouvait plus se loger dans la fenêtre
+     * cachée de TvSama et ouvrait ses pages dans des fenêtres à lui, blanches ou visibles.
+     */
+    internal fun platformArgs(windows: Boolean): List<String> = if (windows) emptyList() else listOf("--ozone-platform=x11")
+
     private fun build(): CefApp {
         val builder = CefAppBuilder()
         builder.setInstallDir(Paths.dir("jcef"))
@@ -121,6 +128,7 @@ object JcefWeb : DesktopWeb.Factory {
             "--no-first-run", "--no-default-browser-check",
             // Pages hors écran (capture, essais) : pas ralenties comme un onglet en arrière-plan.
             "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows")
+        builder.addJcefArgs(*platformArgs(Paths.isWindows()).toTypedArray())
         System.getProperty("tvsama.web.args")?.split(' ', ',')?.filter { it.isNotBlank() }?.let { builder.addJcefArgs(*it.toTypedArray()) }
         return builder.build()
     }

@@ -82,7 +82,7 @@ jobs:
           name: TvSama-windows
           path: |
             windows/build/windows/TvSama-*-windows-setup.exe
-            windows/build/windows/TvSama-*-windows-portable.exe
+            windows/build/windows/TvSama-*-windows-portable.zip
           if-no-files-found: error
 
       # L'application cherche « …windows-setup.exe » dans la dernière release pour se mettre à jour.
@@ -95,6 +95,6 @@ jobs:
         run: |
           tag="${{ github.event.release.tag_name }}"
           present=$(gh release view "$tag" --json assets --jq '.assets[].name')
-          for f in windows/build/windows/TvSama-*-windows-setup.exe windows/build/windows/TvSama-*-windows-portable.exe; do
+          for f in windows/build/windows/TvSama-*-windows-setup.exe windows/build/windows/TvSama-*-windows-portable.zip; do
             if grep -qxF "$(basename "$f")" <<< "$present"; then echo "déjà joint : $(basename "$f")"; else gh release upload "$tag" "$f"; fi
           done
