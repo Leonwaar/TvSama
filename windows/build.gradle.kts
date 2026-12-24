@@ -585,9 +585,13 @@ val innoCompiler get() = winePrefix.resolve("drive_c/InnoSetup/ISCC.exe")
 val windowsInnoSetup by tasks.registering(Exec::class) {
     description = "Installe Inno Setup dans le préfixe Wine de outils/windows-dl (une fois)."
     onlyIf { !hostWindows && !innoCompiler.isFile }
-    doFirst { winePrefix.mkdirs() }
-    windowsTool(windowsTools.listFiles()!!.first { it.name.startsWith("innosetup-") && it.name.endsWith(".exe") }.absolutePath,
-        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=C:\\InnoSetup")
+    // Sous Windows (CI), ISCC est déjà installé : on ne cherche l'installeur qu'en cas de besoin.
+    doFirst {
+        winePrefix.mkdirs()
+        val setup = windowsTools.listFiles().orEmpty().firstOrNull { it.name.startsWith("innosetup-") && it.name.endsWith(".exe") }
+            ?: error("Installeur d'Inno Setup (innosetup-*.exe) absent de $windowsTools")
+        windowsTool(setup.absolutePath, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=C:\\InnoSetup")
+    }
 }
 
 tasks.register<Exec>("windowsInstaller") {
