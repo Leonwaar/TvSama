@@ -1,0 +1,12 @@
+TvSama
+Copyright 2026 Leonwaar and TvSama contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project incorporates Streamflix Reborn, distributed under the Apache License,
+Version 2.0 (see streamflix/LICENSE).
+Original Streamflix: Copyright 2022 Lory-Stan TANASI.
+Streamflix Reborn: Copyright 2025 Streamflix Reborn contributors.
+
+The Windows and Linux packages include libVLC (VideoLAN, LGPL 2.1 or later) and a Java
+runtime (OpenJDK, GPL 2 with the Classpath Exception).

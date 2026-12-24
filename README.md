@@ -7,7 +7,9 @@
   <img alt="Android" src="https://img.shields.io/badge/Android%20TV%20%26%20t%C3%A9l%C3%A9phone-6.0%2B-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Lecteur" src="https://img.shields.io/badge/lecteur-Media3-C8F36B?style=flat-square&labelColor=080A0B">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-610-C8F36B?style=flat-square&labelColor=080A0B">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-621-C8F36B?style=flat-square&labelColor=080A0B">
+  <img alt="Plateformes" src="https://img.shields.io/badge/aussi-Windows%20%26%20Linux-C8F36B?style=flat-square&labelColor=080A0B">
+  <img alt="Licence" src="https://img.shields.io/badge/licence-Apache%202.0-C8F36B?style=flat-square&labelColor=080A0B">
 </p>
 
 <p align="center">
@@ -199,6 +201,10 @@ TvSama n'héberge aucun contenu. L'application interroge des sites tiers accessi
 publiquement et lit les flux qu'ils proposent. Vous êtes responsable de l'usage que vous
 en faites et du respect de la loi de votre pays.
 
+## Licence
+
+TvSama est distribué sous licence [Apache 2.0](LICENSE) (voir aussi [NOTICE](NOTICE)).
+
 ## Crédits
 
 - Fournisseurs : [StreamFlix Reborn](streamflix/LICENSE), sous licence Apache 2.0.
@@ -206,6 +212,7 @@ en faites et du respect de la loi de votre pays.
   approuvé ni certifié par TMDb), [TVmaze](https://www.tvmaze.com) (CC BY-SA),
   jeux de données [IMDb](https://developer.imdb.com/non-commercial-datasets/) et
   [AniList](https://anilist.co).
-- Lecture : [AndroidX Media3](https://developer.android.com/media/media3).
+- Lecture : [AndroidX Media3](https://developer.android.com/media/media3) sur Android,
+  [libVLC](https://www.videolan.org/vlc/libvlc.html) (LGPL) sous Windows et Linux.
 
 <p align="center"><sub>Fait par Leon &lt;3</sub></p>
