@@ -16,7 +16,7 @@ for dir in "$src"/vlc/plugins/*/; do
   cp -r "$dir" "$out/plugins/$name"
 done
 for p in x264 x26410b x265 twolame shine vnc access_srt rdp screen dtv dcp dvdnav dvdread vcd cdda satip access_imem \
-         aribcam xcb_screen v4l2 linsys_sdi linsys_hdsdi decklink jack alsa oss sndio pulse_rtp chromecast upnp \
+         aribcam xcb_screen v4l2 linsys_sdi linsys_hdsdi decklink jack oss sndio pulse_rtp chromecast upnp \
          smb dsm nfs sftp dc1394 dv1394 avc1394 vdr shm fluidsynth gstdecode svg svgdec zvbi aribsub caca aa \
          sdl_image kate libass qt skins2 vdpau_avcodec vdpau_chroma vdpau_deinterlace vdpau_adjust vdpau_sharpen vdpau_display \
          mtp udev xdg_screensaver dbus_screensaver mpris inhibit gnutls_plugin microdns avahi bonjour; do
@@ -25,7 +25,7 @@ done
 # Le lecteur reçoit les images par rappel (vmem) : aucune autre sortie vidéo n'est utilisée.
 find "$out/plugins/video_output" -name '*.so' ! -name 'libvmem_plugin.so' -delete
 rm -rf "$out/plugins/vaapi" "$out/plugins/vdpau"
-# Sortie audio : PulseAudio (aussi servi par PipeWire) suffit ; ALSA et autres retirés plus haut.
+# Sortie audio : PulseAudio (aussi servi par PipeWire), ou ALSA sans serveur de son.
 cp -L "$src"/vlc/libvlc_pulse.so.0 "$out/lib/" 2>/dev/null || true
 # Bibliothèques laissées au système (liste inspirée de l'« excludelist » d'AppImage).
 keep_system='^(ld-linux|libc\.|libm\.|libdl\.|libpthread\.|librt\.|libresolv\.|libutil\.|libanl\.|libnsl\.|libstdc\+\+|libgcc_s|libatomic|libgomp|libz\.|libexpat|libglib-2|libgobject-2|libgio-2|libgmodule-2|libgthread-2|libdbus-1|libsystemd|libudev|libselinux|libapparmor|libmount|libblkid|libuuid|libpcre|libffi|libX|libxcb|libxkb|libwayland|libGL|libEGL|libOpenGL|libOpenCL|libgbm|libdrm|libva|libvdpau|libvulkan|libasound|libpulse|libasyncns|libjack|libsndfile|libfontconfig|libfreetype|libharfbuzz|libfribidi|libgraphite2|libpng16|libbz2|liblzma|libzstd|liblz4|libbrotli|libgnutls|libnettle|libhogweed|libgmp|libp11-kit|libtasn1|libidn2|libunistring|libgcrypt|libgpg-error|libcap|libkrb5|libgssapi|libk5crypto|libcom_err|libkeyutils|libssl|libcrypto|libsqlite3|libxml2|libicu|libmd\.|libbsd|libelf|libnuma|libtinfo|libncurses|libacl|libattr|libarchive|libcairo|libpango|libgdk_pixbuf|libpixman|libdatrie|libthai|libjpeg|libtiff|libwebp|libsharpyuv|libLerc|libjbig|libdeflate|libgpm|libcjson|libnghttp|libcurl|libssh|librtmp|libpsl|libldap|liblber|libsasl2|libwind|libheimbase|libhx509|libroken|libasn1|libgssapi|libhcrypto)'

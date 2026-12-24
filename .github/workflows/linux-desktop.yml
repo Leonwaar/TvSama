@@ -28,7 +28,7 @@ jobs:
       - name: libVLC et outils de l'AppImage
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends vlc-bin vlc-plugin-base libvlc-dev squashfs-tools ffmpeg xvfb
+          sudo apt-get install -y -q --no-install-recommends vlc-bin vlc-plugin-base libvlc-dev squashfs-tools ffmpeg xvfb pulseaudio
           mkdir -p "$RUNNER_TEMP/linux-tools"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/linux-tools/runtime-x86_64" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
           echo "LINUX_TOOLS=$RUNNER_TEMP/linux-tools" >> "$GITHUB_ENV"
@@ -51,8 +51,10 @@ jobs:
           ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac "$RUNNER_TEMP/essai.mp4"
           dir=windows/build/linux/TvSama.AppDir
           # Le libVLC du système est retiré : seul celui de l'AppImage peut servir.
-          sudo apt-get remove -y -q vlc-bin vlc-plugin-base libvlc-dev libvlc5 libvlccore9 > /dev/null
-          LD_LIBRARY_PATH="$dir/vlc/lib" VLC_PLUGIN_PATH="$dir/vlc/plugins" "$dir/runtime/bin/java" "-Dtvsama.vlc=$dir/vlc" -Dtvsama.debugPlayer=2 -Djava.awt.headless=true \
+          sudo DEBIAN_FRONTEND=noninteractive timeout 120 apt-get remove -y -q vlc-bin vlc-plugin-base libvlc-dev libvlc5 libvlccore9 > /dev/null; echo "libVLC du système retiré"
+          # Serveur de son du bureau (PulseAudio, ou PipeWire qui le remplace) : ici, une sortie factice.
+          pulseaudio --start --exit-idle-time=-1 && pactl load-module module-null-sink > /dev/null || true
+          LD_LIBRARY_PATH="$dir/vlc/lib" VLC_PLUGIN_PATH="$dir/vlc/plugins" timeout 150 "$dir/runtime/bin/java" "-Dtvsama.vlc=$dir/vlc" -Dtvsama.debugPlayer=2 -Djava.awt.headless=true \
             -cp "windows/build/classes/kotlin/test:$dir/app/*" fr.nekotv.desktop.player.PlayerSmokeKt "$RUNNER_TEMP/essai.mp4" > player.log 2>&1 || { tail -60 player.log; exit 1; }
           grep -a '\[essai\]' player.log
 
