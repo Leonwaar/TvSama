@@ -73,6 +73,7 @@ jobs:
           & "$image\runtime\bin\java.exe" "-Dtvsama.vlc=$image\vlc" -Dtvsama.debugPlayer=2 -Djava.awt.headless=true -cp $cp fr.nekotv.desktop.player.PlayerSmokeKt $video *> player.log
           $code = $LASTEXITCODE
           Select-String -Path player.log -Pattern 'essai\]|hw decoder|d3d11va|dxva2|using video decoder' | Select-Object -First 25 | ForEach-Object Line
+          if ($code -ne 0) { Get-Content player.log -Tail 60 }
           exit $code
 
       - uses: actions/upload-artifact@v4
