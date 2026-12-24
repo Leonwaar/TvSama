@@ -70,7 +70,7 @@ jobs:
           ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac $video
           $image = 'windows\build\windows\image\TvSama'
           $cp = (@('windows\build\classes\kotlin\test') + (Get-ChildItem "$image\app\*.jar" | ForEach-Object FullName)) -join ';'
-          & "$image\runtime\bin\java.exe" "-Dtvsama.vlc=$image\vlc" -Dtvsama.debugPlayer=2 -Djava.awt.headless=true -cp $cp fr.nekotv.desktop.player.PlayerSmokeKt $video *> player.log
+          & "$image\runtime\bin\java.exe" "-Dtvsama.vlc=$image\vlc" "-Dtvsama.debugPlayer=2" "-Djava.awt.headless=true" -cp $cp fr.nekotv.desktop.player.PlayerSmokeKt $video *> player.log
           $code = $LASTEXITCODE
           Select-String -Path player.log -Pattern 'essai\]|hw decoder|d3d11va|dxva2|using video decoder' | Select-Object -First 25 | ForEach-Object Line
           if ($code -ne 0) { Get-Content player.log -Tail 60 }
