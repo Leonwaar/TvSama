@@ -60,3 +60,15 @@ Filename: "{app}\TvSama.exe"; Description: "{cm:LaunchProgram,TvSama}"; Flags: n
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+
+[Code]
+{ Empreinte du paquet (ce fichier) : l'application la compare à celle de la release, comme l'APK sur Android. }
+procedure WritePackageHash;
+begin
+  SaveStringToFile(ExpandConstant('{app}\package.sha256'), GetSHA256OfFile(ExpandConstant('{srcexe}')), False);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then WritePackageHash;
+end;

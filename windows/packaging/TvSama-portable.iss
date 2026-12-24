@@ -83,6 +83,12 @@ begin
   if CurPageID = wpReady then PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
 end;
 
+{ Empreinte du paquet (ce fichier) : l'application la compare à celle de la release, comme l'APK sur Android. }
+procedure WritePackageHash;
+begin
+  SaveStringToFile(ExpandConstant('{app}\package.sha256'), GetSHA256OfFile(ExpandConstant('{srcexe}')), False);
+end;
+
 { Les compilations précédentes ne servent plus : on libère leur place. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -90,6 +96,7 @@ var
   Base: String;
 begin
   if CurStep <> ssPostInstall then Exit;
+  WritePackageHash;
   Base := ExpandConstant('{localappdata}\TvSama\portable\');
   if FindFirst(Base + '*', Found) then
     try
