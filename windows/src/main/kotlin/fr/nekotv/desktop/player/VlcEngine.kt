@@ -128,7 +128,7 @@ class VlcEngine(audioBoost: Boolean) {
     private var subtitleSlaves: List<String> = emptyList()
 
     init {
-        val filters = if (audioBoost) arrayOf(":audio-filter=compressor", ":compressor-makeup-gain=12", ":compressor-threshold=-18",
+        val filters = if (audioBoost && !fr.nekotv.desktop.PlaybackGuard.safe) arrayOf(":audio-filter=compressor", ":compressor-makeup-gain=12", ":compressor-threshold=-18",
             ":compressor-ratio=4", ":compressor-knee=4") else emptyArray()
         options = filters + Vlc.decoderOptions(System.getProperty("tvsama.hwdecode"))
         player.videoSurface().set(Vlc.factory.videoSurfaces().newVideoSurface(object : BufferFormatCallback {
@@ -236,6 +236,7 @@ class VlcEngine(audioBoost: Boolean) {
         val url = mrl ?: return
         if (released) return
         firstFrame = false
+        fr.nekotv.desktop.PlaybackGuard.started()
         val start = pendingSeek.takeIf { it > 0 } ?: lastTime.takeIf { it > 0 }
         val startOptions = start?.let { arrayOf(":start-time=${it / 1000.0}") } ?: emptyArray()
         pendingSeek = -1
@@ -307,6 +308,7 @@ class VlcEngine(audioBoost: Boolean) {
     fun release() {
         if (released) return
         released = true
+        fr.nekotv.desktop.PlaybackGuard.stopped()
         listeners.clear()
         val p = player
         Thread({ runCatching { p.controls().stop() }; runCatching { p.release() } }, "tvsama-vlc-release").start()

@@ -19,6 +19,7 @@ internal object CrashReports {
         // Erreurs de l'interface (fil AWT) : même traitement que les autres fils.
         System.setProperty("sun.awt.exception.handler", Handler::class.java.name)
         purge()
+        PlaybackGuard.install()
     }
 
     fun write(thread: Thread, error: Throwable): File? = runCatching {
