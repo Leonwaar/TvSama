@@ -1,6 +1,7 @@
 #!/bin/bash
 # Copie libVLC (celui de la machine qui construit, en CI Ubuntu 22.04) et ses dépendances dans
-# <sortie>/ : libvlc.so et libvlccore.so à la racine, plugins/ et lib/ pour les dépendances.
+# <sortie>/ : libvlc.so et libvlccore.so à la racine (vlcj ne retient qu'un dossier qui contient
+# les deux), plugins/ et lib/ pour les dépendances.
 # Ce que toute distribution de bureau fournit (glibc, pilotes graphiques, son, polices, X11,
 # Wayland, TLS) n'est pas copié : la version du système est plus récente et adaptée à la machine.
 set -euo pipefail
@@ -8,7 +9,7 @@ out=$1
 src=${VLC_LIB_DIR:-/usr/lib/x86_64-linux-gnu}
 rm -rf "$out"; mkdir -p "$out/lib" "$out/plugins"
 cp -L "$src/libvlc.so.5" "$out/libvlc.so"; cp -L "$src/libvlc.so.5" "$out/libvlc.so.5"
-cp -L "$src/libvlccore.so.9" "$out/lib/libvlccore.so.9"
+cp -L "$src/libvlccore.so.9" "$out/libvlccore.so.9"; cp -L "$src/libvlccore.so.9" "$out/libvlccore.so"
 # Mêmes coupes que sous Windows : seulement la lecture de flux.
 dropped="gui visualization video_splitter control lua mux stream_out access_output services_discovery meta_engine keystore notify"
 for dir in "$src"/vlc/plugins/*/; do
@@ -37,12 +38,12 @@ copy_deps() {
     cp -L "$path" "$out/lib/$so"; copy_deps "$path"
   done
 }
-copy_deps "$out/libvlc.so"; copy_deps "$out/lib/libvlccore.so.9"
+copy_deps "$out/libvlc.so"; copy_deps "$out/libvlccore.so.9"
 for f in "$out"/lib/libvlc_*.so.0; do [ -e "$f" ] && copy_deps "$f" || true; done
 find "$out/plugins" -name '*.so' | while read -r f; do copy_deps "$f"; done
 # Plugins dont une dépendance manque (ni copiée, ni sur cette machine) : retirés.
 find "$out/plugins" -name '*.so' | while read -r f; do
-  LD_LIBRARY_PATH="$out/lib" ldd "$f" 2>/dev/null | grep -q "not found" && rm -f "$f" || true
+  LD_LIBRARY_PATH="$out:$out/lib" ldd "$f" 2>/dev/null | grep -q "not found" && rm -f "$f" || true
 done
 find "$out/plugins" -type d -empty -delete
 # Symboles de débogage retirés avant le cache, qui note la taille et la date de chaque plugin.
