@@ -162,8 +162,10 @@ class TorrentSession(context: Context, private val peerLimit: Int,
                     sessionHandle?.addDhtNode(org.libtorrent4j.Pair("dht.transmissionbt.com", 6881))
                     sessionHandle?.addDhtNode(org.libtorrent4j.Pair("router.utorrent.com", 6881))
 
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // UnsatisfiedLinkError compris : la bibliothèque native absente ne doit pas fermer l'app.
                     state.value = TorrentState.Error
+                    fr.nekotv.crashLog("Torrent", "Session torrent impossible : $e", e)
                 } finally {
                     initialized.unlock()
                 }

@@ -34,9 +34,14 @@ object CrashLog {
         throwable?.printStackTrace(pw)
         entries.offer(LogEntry(counter.incrementAndGet(), DATE_FORMAT.format(Date()), tag, message, sw.toString()))
         while (entries.size > MAX_ENTRIES) entries.poll()
+        // Bureau : copie dans logs/journal.txt (le journal en mémoire disparaît à la fermeture).
+        mirror?.let { runCatching { it(tag, sw.toString().trimEnd()) } }
         // Mirrored to logcat for adb diagnostics; R8 strips Log.d from the projector release.
         if (BuildConfig.DEBUG) runCatching { android.util.Log.d("TvSamaJournal", "[$tag] $message") }
     }
+
+    /** Copie de chaque entrée hors de la mémoire (bureau : fichier journal) ; null sur Android. */
+    @Volatile var mirror: ((tag: String, text: String) -> Unit)? = null
 
     /** Retourne toutes les entrées, du plus récent au plus ancien. */
     fun snapshot(): List<LogEntry> = entries.toList().reversed()

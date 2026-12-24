@@ -57,6 +57,7 @@ fun main(args: Array<String>) {
     Paths.root()
     Paths.portableDir()?.let(fr.nekotv.PortableUpdate::cleanUp)
     CrashReports.install()
+    DesktopJournal.install()
     NativeLibraries.install()
     DesktopRuntime.versionName = fr.nekotv.BuildConfig.VERSION_NAME
     DesktopRuntime.versionCode = fr.nekotv.BuildConfig.VERSION_CODE

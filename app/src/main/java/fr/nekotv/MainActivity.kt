@@ -1371,6 +1371,7 @@ private fun TvSamaApp() {
                     onProgress = { position, duration, creditsAt -> if (offlineJob != null) OfflineExtras.savePosition(context, offlineJob.id, position, duration) else playingAnime?.takeUnless { it.isLiveContent() || isOfflineCopy(it) }?.let { library.saveAsync(it, playingEpisode, position, duration, creditsAt) } },
                     modifier = Modifier.weight(1f).fillMaxWidth(), onError = playbackError@ { message ->
                         if (source != playbackSource) return@playbackError
+                        crashLog("Lecteur", "${playbackSource.provider} ${playbackSource.language} ${playbackSource.quality} : $message")
                         // Offline copy: no online fallback, no source hunting — say the file itself failed.
                         if (isOfflinePlayback(playbackSource)) {
                             playerError = "Ce fichier téléchargé ne peut pas être lu sur cet appareil. Supprimez-le et téléchargez une autre source."
