@@ -21,25 +21,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.mediarouter.app.MediaRouteButton
-import com.google.android.gms.cast.CastMediaControlIntent
-import com.google.android.gms.cast.framework.CastButtonFactory
-import com.google.android.gms.cast.framework.CastContext
-import com.google.android.gms.cast.framework.CastOptions
-import com.google.android.gms.cast.framework.OptionsProvider
-import com.google.android.gms.cast.framework.SessionProvider
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import java.util.UUID
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.launch
-
-class TvSamaCastOptions : OptionsProvider {
-    override fun getCastOptions(context: Context): CastOptions = CastOptions.Builder()
-        .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
-        .build()
-    override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null
-}
 
 internal fun Context.isTelevision(): Boolean =
     (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
@@ -52,9 +38,6 @@ internal fun Context.isPairingScreen(): Boolean = isTelevision() ||
     packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
     !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY) ||
     resources.configuration.smallestScreenWidthDp >= 600
-
-internal fun castContextOrNull(context: Context): CastContext? =
-    if (context.isTelevision()) null else runCatching { CastContext.getSharedInstance(context) }.getOrNull()
 
 /** The remote icon starts phone/TV pairing by QR, then offers the native Cast receiver chooser. */
 @Composable

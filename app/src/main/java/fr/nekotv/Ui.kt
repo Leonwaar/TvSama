@@ -145,12 +145,12 @@ fun SamaTheme(content: @Composable () -> Unit) {
         surface = Ink, onSurface = Color.White, onBackground = Color.White,
         secondary = Accent, surfaceVariant = Color(0xFF141414), onSurfaceVariant = Muted,
         outline = Line
-    ), typography = Typography(
-        headlineLarge = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 34.sp),
-        titleLarge = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp),
-        bodyLarge = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 24.sp),
-        bodyMedium = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 21.sp)
-    ), content = content)
+    ), typography = AppFont.apply(Typography(
+        headlineLarge = androidx.compose.ui.text.TextStyle(fontFamily = AppFont.Sans, fontWeight = FontWeight.Bold, fontSize = 34.sp),
+        titleLarge = androidx.compose.ui.text.TextStyle(fontFamily = AppFont.Sans, fontWeight = FontWeight.SemiBold, fontSize = 22.sp),
+        bodyLarge = androidx.compose.ui.text.TextStyle(fontFamily = AppFont.Sans, fontSize = 16.sp, lineHeight = 24.sp),
+        bodyMedium = androidx.compose.ui.text.TextStyle(fontFamily = AppFont.Sans, fontSize = 14.sp, lineHeight = 21.sp)
+    )), content = content)
     }
 }
 

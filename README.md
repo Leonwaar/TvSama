@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v1.24.1-C8F36B?style=flat-square&labelColor=080A0B">
+  <img alt="Version" src="https://img.shields.io/badge/version-v1.24.2-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Android" src="https://img.shields.io/badge/Android%20TV%20%26%20t%C3%A9l%C3%A9phone-6.0%2B-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Lecteur" src="https://img.shields.io/badge/lecteur-Media3-C8F36B?style=flat-square&labelColor=080A0B">
@@ -110,10 +110,19 @@ puissant. Sur téléphone, elle sert aussi de télécommande pour la télévisio
 
 ## Installation
 
-1. Téléchargez `TvSama-vX.Y.Z-universal.apk` depuis les [Releases](https://github.com/Leonwaar/TvSama/releases/latest).
+1. Téléchargez `app-universal-release.apk` depuis les [Releases](https://github.com/Leonwaar/TvSama/releases/latest).
 2. Autorisez l'installation d'applications inconnues sur l'appareil, puis ouvrez l'APK.
 
 Android 6.0 ou plus récent, sur Android TV, box, vidéoprojecteur ou téléphone.
+
+### Windows
+
+Téléchargez `TvSama-X.Y.Z-windows-setup.exe` et lancez-le : l'installation se fait pour
+l'utilisateur, sans droits administrateur. Il existe aussi une version portable
+(`TvSama-X.Y.Z-windows-portable.zip`), à décompresser n'importe où. Windows 10 ou 11, 64 bits.
+C'est la même application qu'à la télévision ; le clavier tient lieu de télécommande
+(flèches, Entrée, Échap pour Retour, F11 pour le plein écran). Détails dans
+[windows/README.md](windows/README.md).
 
 ## Compiler
 
@@ -162,7 +171,8 @@ active avec `-PnetworkAudit=true` ; leurs rapports sont écrits dans `verificati
 ```
 app/               Application Android TV et téléphone (Kotlin, Compose, Media3)
 streamflix/        Bibliothèque des fournisseurs, dérivée de StreamFlix Reborn
-windows/           Version Windows (Electron), en cours de portage
+windows/           Version Windows (.exe) : mêmes sources que l'application Android
+windows/electron/  Ancien portage Electron, conservé pour référence
 releases-server/   Petit serveur HTTP des sorties cinéma
 scripts/           Outils de construction et de nettoyage
 docs/              Visuels du README et notes de version Windows

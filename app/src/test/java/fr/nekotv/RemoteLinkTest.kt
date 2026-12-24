@@ -86,6 +86,8 @@ class RemoteLinkTest {
         assertTrue(page, page.startsWith("HTTP/1.1 200"))
         assertTrue(page.contains("intent://pair?host=${uri.host}&token=${uri.getQueryParameter("token")}"))
         assertTrue(page.contains("scheme=tvsama;package=${context.packageName}"))
+        // Browsers without intent:// support (WebView-based, Firefox) get the direct link.
+        assertTrue(page.contains("href=\"tvsama://pair?host=${uri.host}&token=${uri.getQueryParameter("token")}"))
         assertNull("mauvais jeton : pas de page", RemoteLink.pairingPage("GET /pair?token=000000000000 HTTP/1.1", uri.getQueryParameter("token")!!, uri.host!!, "fr.nekotv"))
         // TvSama's own scanner reads the same code.
         RemoteLink.pair(context, payload)

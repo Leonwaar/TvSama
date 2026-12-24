@@ -1,54 +1,76 @@
-name: Windows desktop validation
+name: Windows (.exe)
 on:
   workflow_dispatch:
-    inputs:
-      endurance:
-        description: 'Ajouter 30 minutes de lecture sur Windows natif'
-        type: boolean
-        default: false
   push:
-    paths: ['windows/**', '.github/workflows/windows-desktop.yml']
+    paths: ['windows/**', 'app/src/main/**', 'streamflix/app/src/main/**', 'app/build.gradle.kts', '.github/workflows/windows-desktop.yml']
   pull_request:
-    paths: ['windows/**', '.github/workflows/windows-desktop.yml']
+    paths: ['windows/**', 'app/src/main/**', 'streamflix/app/src/main/**', 'app/build.gradle.kts', '.github/workflows/windows-desktop.yml']
+  release:
+    types: [published]
 permissions:
   contents: read
+env:
+  VLC_VERSION: 3.0.24
+  VLC_SHA256: fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: windows
+    permissions:
+      contents: write # uniquement pour joindre l'installateur à une release publiée
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-java@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: windows/package-lock.json
-      - run: npm ci
-      - run: npm test
-      - run: npm run dist
-      - name: Real Electron MP4 / HLS / DASH and controls
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: VLC pour Windows
         shell: pwsh
         run: |
-          $env:PATH += ";C:\Program Files\Git\usr\bin"
-          $env:TVSAMA_WINDOWS_EXE = (Resolve-Path 'dist/win-unpacked/TvSama.exe').Path
-          $env:TVSAMA_EXTRA_CHECKS = '1'
-          npm run test:e2e
-      - name: Native Windows endurance, 30 minutes
-        if: github.event_name == 'workflow_dispatch' && inputs.endurance
+          $tools = Join-Path $env:RUNNER_TEMP 'windows-tools'
+          New-Item -ItemType Directory -Force -Path (Join-Path $tools 'vlc') | Out-Null
+          $zip = Join-Path $tools 'vlc.zip'
+          Invoke-WebRequest "https://get.videolan.org/vlc/$env:VLC_VERSION/win64/vlc-$env:VLC_VERSION-win64.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:VLC_SHA256) { throw 'Empreinte de VLC inattendue' }
+          Expand-Archive $zip -DestinationPath (Join-Path $tools 'vlc')
+          "WINDOWS_TOOLS=$tools" >> $env:GITHUB_ENV
+
+      - name: Inno Setup
         shell: pwsh
         run: |
-          $env:PATH += ";C:\Program Files\Git\usr\bin"
-          $env:TVSAMA_WINDOWS_EXE = (Resolve-Path 'dist/win-unpacked/TvSama.exe').Path
-          $env:TVSAMA_ENDURANCE_MS = '1800000'
-          $env:TVSAMA_EXTRA_CHECKS = '1'
-          npm run test:e2e
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            "C:\Program Files (x86)\Inno Setup 6" >> $env:GITHUB_PATH
+          }
+
+      # Sans clé TMDb, l'accueil et les fiches seraient vides : pas de release sans elle.
+      - name: Clé TMDb
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+        run: test -n "$TMDB_READ_TOKEN" || { echo "::error::Secret TMDB_READ_TOKEN absent (Settings > Secrets and variables > Actions)"; exit 1; }
+
+      - name: Tests, installateur et version portable
+        shell: bash
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+        run: ./gradlew -p windows test windowsInstaller windowsPortable "-PwindowsTools=$WINDOWS_TOOLS" --no-daemon
+
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: TvSama-Windows-validation
+          name: TvSama-windows
           path: |
-            windows/verification/
-            windows/dist/*Windows-x64.exe
+            windows/build/windows/TvSama-*-windows-setup.exe
+            windows/build/windows/TvSama-*-windows-portable.zip
+          if-no-files-found: error
+
+      # L'application cherche « …windows-setup.exe » dans la dernière release pour se mettre à jour.
+      - name: Joindre à la release
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" windows/build/windows/TvSama-*-windows-setup.exe windows/build/windows/TvSama-*-windows-portable.zip --clobber

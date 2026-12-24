@@ -307,12 +307,17 @@ internal object RemoteLink {
         val device = uri.getQueryParameter("device").orEmpty().take(60)
         val deepLink = "pair?host=$host&token=$secret&device=${Uri.encode(device)}"
         val intent = "intent://$deepLink#Intent;scheme=tvsama;package=$packageName;end"
+        // Chrome and Samsung Internet open intent:// links; WebView browsers (LineageOS Jelly…)
+        // and Firefox reject them but open tvsama:// directly.
+        val direct = "tvsama://$deepLink"
         return """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TvSama</title><style>body{margin:0;background:#0e0e0e;color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:56px 22px}
 h1{font-size:28px;margin:0 0 8px}p{color:#b8b8b8;line-height:1.5}a.b{display:inline-block;margin:26px 0;background:#c8f36b;color:#000;padding:16px 30px;border-radius:14px;font-weight:700;font-size:18px;text-decoration:none}</style></head>
 <body><h1>TvSama</h1><p>Associer ce téléphone à la télévision.</p><a class="b" id="open" href="$intent">Ouvrir dans TvSama</a>
-<p>Rien ne s’ouvre ? Installez TvSama sur ce téléphone, puis scannez à nouveau.<br>Le téléphone doit être sur le même Wi‑Fi que la TV.</p>
-<script>setTimeout(function(){location.href=document.getElementById('open').href},150)</script></body></html>"""
+<p>Rien ne s’ouvre ? Essayez le <a id="direct" href="$direct" style="color:#c8f36b">lien direct</a>, ou installez TvSama sur ce téléphone, puis scannez à nouveau.<br>Le téléphone doit être sur le même Wi‑Fi que la TV.</p>
+<script>var a=document.getElementById('open'),u=navigator.userAgent;
+if(!/Chrome\/\d/.test(u)||/Version\/\d|; wv\)/.test(u))a.href=document.getElementById('direct').href;
+setTimeout(function(){location.href=a.href},150)</script></body></html>"""
     }
 
     private fun readHttpHead(input: java.io.InputStream): String {
