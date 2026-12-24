@@ -721,3 +721,8 @@ tasks.register("linuxAppImage") {
         logger.lifecycle("AppImage : ${output.path} (${output.length() / 1_000_000} Mo)")
     }
 }
+
+// Tests : données dans build/test-home, jamais dans celles de l'utilisateur.
+tasks.named<Test>("test") {
+    systemProperty("tvsama.home", layout.buildDirectory.dir("test-home").get().asFile.absolutePath)
+}
