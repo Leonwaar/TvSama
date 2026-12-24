@@ -75,4 +75,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" windows/build/windows/TvSama-*-windows-setup.exe windows/build/windows/TvSama-*-windows-portable.exe --clobber
+        # Seulement les fichiers absents : un installateur déjà joint (et vérifié) n'est pas remplacé.
+        run: |
+          tag="${{ github.event.release.tag_name }}"
+          present=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          for f in windows/build/windows/TvSama-*-windows-setup.exe windows/build/windows/TvSama-*-windows-portable.exe; do
+            if grep -qxF "$(basename "$f")" <<< "$present"; then echo "déjà joint : $(basename "$f")"; else gh release upload "$tag" "$f"; fi
+          done
