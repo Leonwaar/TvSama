@@ -1,7 +1,7 @@
 #!/bin/sh
 # Lanceur de l'AppImage TvSama : Java, libVLC et l'application sont dans l'image.
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/vlc/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$HERE/vlc:$HERE/vlc/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export VLC_PLUGIN_PATH="$HERE/vlc/plugins"
 exec "$HERE/runtime/bin/java" -Xmx1g -XX:+UseSerialGC -Dfile.encoding=UTF-8 \
   -Djpackage.app-version=@VERSION@ -Dtvsama.vlc="$HERE/vlc" -Dtvsama.appimage="${APPIMAGE:-}" \
