@@ -43,7 +43,7 @@ fun DownloadOptionsDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
-                                Text(fr.nekotv.sourceLabel(source, language, contentTitle).removePrefix("▶ "), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                                Text(fr.nekotv.sourceLabel(source, language, contentTitle), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                                 Text(if (source.provider == "Torrentio") "Torrent" else source.provider, style = MaterialTheme.typography.bodySmall)
                             }
                         }

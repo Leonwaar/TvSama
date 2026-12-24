@@ -7,12 +7,13 @@ import kotlin.math.abs
 
 /**
  * Taille de l'interface sur le PC. À 100 %, la fenêtre est vue comme l'écran de la télévision
- * (960 × 540 dp) ; on s'assoit plus près d'un écran d'ordinateur, d'où 75 % par défaut, soit la
- * même interface sur 1280 × 720 dp. Ctrl + / Ctrl − / Ctrl 0, ou Ctrl + molette.
+ * (960 × 540 dp) ; on s'assoit plus près d'un écran d'ordinateur, d'où 60 % par défaut : la
+ * même interface sur 1600 × 900 dp, soit 8 affiches par ligne. Ctrl + / Ctrl − / Ctrl 0, ou
+ * Ctrl + molette.
  */
 object DesktopZoom {
     val levels = listOf(50, 60, 67, 75, 80, 90, 100, 110, 125)
-    const val DEFAULT = 75
+    const val DEFAULT = 60
     private const val KEY = "ui_scale"
     private val prefs get() = Prefs.get("tvsama_desktop")
 

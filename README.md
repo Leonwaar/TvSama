@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v2.0.0-C8F36B?style=flat-square&labelColor=080A0B">
+  <img alt="Version" src="https://img.shields.io/badge/version-v2.0.1-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Android" src="https://img.shields.io/badge/Android%20TV%20%26%20t%C3%A9l%C3%A9phone-6.0%2B-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Lecteur" src="https://img.shields.io/badge/lecteur-Media3-C8F36B?style=flat-square&labelColor=080A0B">
@@ -90,8 +90,9 @@ puissant. Sur téléphone, elle sert aussi de télécommande pour la télévisio
 
 <img src="docs/assets/screens/telecommande.jpg" alt="Télécommande sur téléphone" width="260" align="right">
 
-- Association par QR code, sur le même Wi-Fi. Si l'adresse de la télévision change, le
-  téléphone la retrouve seul.
+- Le téléphone cherche les appareils TvSama du Wi-Fi (télévision, PC Windows ou Linux) :
+  on en touche un, on autorise sur l'écran, le même code s'affiche des deux côtés. Le QR
+  code reste possible. Si l'adresse de la télévision change, le téléphone la retrouve seul.
 - Lecture et pause, ±15 secondes, épisode précédent ou suivant, volume.
 - Changement de source et minuteur de mise en veille depuis le téléphone.
 - Le téléphone cherche les sources et prépare l'épisode suivant : la télévision n'a plus

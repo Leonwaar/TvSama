@@ -157,7 +157,7 @@ fun LiveScreen(tvOnly: Boolean = false, modifier: Modifier = Modifier, onPlay: (
             items(live, key = { "live:${it.id}" }) { event ->
                 Column(Modifier.fillMaxWidth()) {
                     Text(event.title); Text(event.competition, color = Muted)
-                    Action(if (playing == event.id) "Chargement…" else "▶ Regarder", Modifier.fillMaxWidth(), enabled = playing == null) {
+                    Action(if (playing == event.id) "Chargement…" else "Regarder", Modifier.fillMaxWidth(), enabled = playing == null) {
                         play(event)
                     }
                     Action("Choisir le lecteur", Modifier.fillMaxWidth(), enabled = playing == null) { readerEvent = event }

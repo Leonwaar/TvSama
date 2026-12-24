@@ -3,7 +3,9 @@
 HERE="$(dirname "$(readlink -f "$0")")"
 export LD_LIBRARY_PATH="$HERE/vlc:$HERE/vlc/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export VLC_PLUGIN_PATH="$HERE/vlc/plugins"
-exec "$HERE/runtime/bin/java" -Xmx1g -XX:+UseSerialGC -Dfile.encoding=UTF-8 \
+# Rapports de plantage de Java avec les journaux de l'application, pas dans le dossier courant.
+LOGS="${XDG_DATA_HOME:-$HOME/.local/share}/TvSama/logs"; mkdir -p "$LOGS" 2>/dev/null
+exec "$HERE/runtime/bin/java" -Xmx1g -XX:ErrorFile="$LOGS/hs_err_pid%p.log" -XX:+UseSerialGC -Dfile.encoding=UTF-8 \
   -Djpackage.app-version=@VERSION@ -Dtvsama.vlc="$HERE/vlc" -Dtvsama.appimage="${APPIMAGE:-}" \
   -Dcompose.application.resources.dir="$HERE/app/resources" -Dcompose.application.configure.swing.globals=true \
   -cp "$HERE/app/*" fr.nekotv.desktop.MainKt "$@"

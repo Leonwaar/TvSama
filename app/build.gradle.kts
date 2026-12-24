@@ -32,8 +32,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 23
         targetSdk = 36
-        versionCode = 143
-        versionName = "v2.0.0"
+        versionCode = 144
+        versionName = "v2.0.1"
         buildConfigField("long", "BUILT_AT_MILLIS", "${System.currentTimeMillis()}L")
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("String", "TMDB_READ_TOKEN", "\"$tmdbReadToken\"")
@@ -51,7 +51,7 @@ android {
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debugConfig")
-            // Builds de développement : jamais confondus avec une release (v2.0.0-dev).
+            // Builds de développement : jamais confondus avec une release (v2.0.1-dev).
             versionNameSuffix = "-dev"
         }
         // Projector build: R8-optimised Compose/Media3 (far faster first frame than the

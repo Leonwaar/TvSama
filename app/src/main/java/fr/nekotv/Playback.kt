@@ -955,13 +955,13 @@ internal fun NativeTvSamaPlayer(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = topButtons)
                     } else {
                         if (showTitle) PlayerTitle(Modifier.fillMaxWidth())
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        Row(Modifier.fillMaxWidth().wheelHorizontalScroll(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = topButtons)
                     }
                 }
             } else {
                 Row(Modifier.align(Alignment.TopEnd).fillMaxWidth(if (showTitle) .55f else 1f).padding(14.dp)
-                    .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = topButtons)
+                    .wheelHorizontalScroll(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = topButtons)
                 if (showTitle) PlayerTitle(Modifier.align(Alignment.TopStart).padding(20.dp).fillMaxWidth(.42f))
             }
         }

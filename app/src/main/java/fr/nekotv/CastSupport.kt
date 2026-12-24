@@ -74,7 +74,7 @@ private fun PairingDialog(context: Context, onDismiss: () -> Unit) {
     val qr = remember(payload) { if (payload.isBlank()) null else qrBitmap(payload, 512) }
     AlertDialog(onDismissRequest = onDismiss, containerColor = Color(0xFF111111),
         title = { Text("Associer un téléphone", color = Color.White) },
-        text = { Column(Modifier.heightIn(max = 600.dp),
+        text = { Column(Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(if (television) "Scannez ce code avec l’appareil photo du téléphone ou avec TvSama (même Wi‑Fi). Une page s’ouvre : touchez « Ouvrir dans TvSama »."
                 else "Le QR code s’affiche sur la télévision : ouvrez TvSama sur la TV, touchez l’éclair en haut à droite, puis scannez-le ici.", color = Color.LightGray)
@@ -84,9 +84,59 @@ private fun PairingDialog(context: Context, onDismiss: () -> Unit) {
                 scanner.launch(android.content.Intent(context, PairQrScannerActivity::class.java))
             }
             if (scanMessage.isNotBlank()) Text(scanMessage, color = Accent)
+            WifiDevices(context, television) { scanMessage = it }
             if (paired != null) Action("Délier la télévision ($paired)") { RemoteLink.disconnect(context) }
         } },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } })
+}
+
+/** TvSama devices found on the Wi-Fi: touch one, allow it on its screen (same code on both), done. */
+@Composable
+private fun WifiDevices(context: Context, television: Boolean, onMessage: (String) -> Unit) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var devices by remember { mutableStateOf<List<LanDevice>?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var waiting by remember { mutableStateOf<String?>(null) }
+    fun scan() { if (!scanning) scope.launch { scanning = true; devices = RemoteLink.scan(); scanning = false } }
+    // The phone looks right away; a TV or a PC only when asked (it is usually the one being paired).
+    androidx.compose.runtime.LaunchedEffect(Unit) { if (!television) scan() }
+    Text(if (television) "Piloter un autre appareil TvSama du Wi‑Fi" else "Appareils TvSama sur ce Wi‑Fi", color = Color.White)
+    val list = devices
+    when {
+        scanning -> CircularProgressIndicator(color = Accent)
+        list != null && list.isEmpty() -> Text("Aucun appareil trouvé. Ouvrez TvSama sur la TV ou le PC, sur le même Wi‑Fi.", color = Color.LightGray)
+    }
+    list.orEmpty().forEach { device ->
+        val label = when (device.kind) { "tv" -> "Télévision"; "pc" -> "Ordinateur"; else -> "Écran" }
+        Action("${device.name} · $label", Modifier.fillMaxWidth(), enabled = waiting == null) {
+            val code = kotlin.random.Random.nextInt(1000, 10000)
+            waiting = device.host
+            onMessage("Sur « ${device.name} », vérifiez le code $code et choisissez Autoriser.")
+            scope.launch {
+                try { RemoteLink.requestPairing(context, device, code); onMessage("${device.name} est lié. Appuyez sur Regarder pour y lancer un titre.") }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { onMessage(e.message ?: "Association impossible.") }
+                finally { waiting = null }
+            }
+        }
+    }
+    if (!scanning) Action(if (devices == null) "Chercher sur le Wi‑Fi" else "Chercher à nouveau") { scan() }
+}
+
+/** On the TV or PC: a phone found it on the Wi-Fi and asks to pair. Nothing is shared without "Autoriser". */
+@Composable
+internal fun PairRequestPrompt() {
+    val request by RemoteLink.pairRequest.collectAsState()
+    val current = request ?: return
+    AlertDialog(onDismissRequest = { RemoteLink.answerPairRequest(false) }, containerColor = Color(0xFF111111),
+        title = { Text("Associer « ${current.name} » ?", color = Color.White) },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Ce téléphone pourra lancer des titres et piloter la lecture ici.", color = Color.LightGray)
+            Text("Code : ${current.code}", color = Accent, style = MaterialTheme.typography.headlineMedium)
+            Text("Le même code doit s’afficher sur le téléphone.", color = Color.LightGray)
+        } },
+        confirmButton = { TextButton(onClick = { RemoteLink.answerPairRequest(true) }) { Text("Autoriser") } },
+        dismissButton = { TextButton(onClick = { RemoteLink.answerPairRequest(false) }) { Text("Refuser") } })
 }
 
 private fun qrBitmap(value: String, size: Int): Bitmap {
