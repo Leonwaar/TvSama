@@ -569,7 +569,7 @@ val windowsImageTask = tasks.register("windowsImage") {
         check(vlc.resolve("plugins/plugins.dat").isFile) { "plugins.dat absent" }
         vlc.resolve("README.txt").writeText("libVLC ${windowsVlc.name.removePrefix("vlc-")} (VideoLAN, LGPL/GPL). Sources : https://www.videolan.org/vlc/download-sources.html\r\n")
         file("../LICENSE").takeIf { it.isFile }?.copyTo(windowsImage.resolve("LICENSE.txt"))
-        file("electron/licenses").takeIf { it.isDirectory }?.copyRecursively(windowsImage.resolve("licenses"))
+        file("../app/src/main/assets/licenses").takeIf { it.isDirectory }?.copyRecursively(windowsImage.resolve("licenses"))
         // Icône et version gravées dans TvSama.exe (outil Kotlin, sans Windows ni rcedit).
         project.javaexec {
             classpath = sourceSets["main"].runtimeClasspath
@@ -626,4 +626,90 @@ tasks.register<Exec>("windowsPortable") {
             "/DImageDir=${winPath(windowsImage)}", "/DOutputDir=${winPath(windowsBuild)}", winPath(file("packaging/TvSama-portable.iss")))
     }
     outputs.file(File(windowsBuild, "TvSama-$version-windows-portable.exe"))
+}
+
+// ---- Version Linux portable : une AppImage (un seul fichier, sans installation) ----
+// À construire sur la plus ancienne distribution visée (Ubuntu 22.04 en CI) : Java, libVLC et ses
+// dépendances viennent de cette machine ; le reste (glibc, graphismes, son) vient du système.
+val linuxTools = file(providers.gradleProperty("linuxTools").getOrElse("../../outils/linux-dl"))
+val linuxBuild = layout.buildDirectory.dir("linux").get().asFile
+val linuxAppDir = File(linuxBuild, "TvSama.AppDir")
+
+val linuxRuntime by tasks.registering(Exec::class) {
+    val output = File(linuxBuild, "runtime")
+    outputs.dir(output)
+    onlyIf { !hostWindows }
+    doFirst { output.deleteRecursively() }
+    commandLine(jdkTool("jlink"), "--module-path", File(System.getProperty("java.home"), "jmods").absolutePath,
+        "--add-modules", listOf("java.base", "java.desktop", "java.logging", "java.naming", "java.net.http", "java.prefs", "java.sql",
+            "java.xml", "java.management", "java.scripting", "jdk.management", "jdk.unsupported", "jdk.crypto.ec", "jdk.crypto.cryptoki",
+            "jdk.charsets", "jdk.localedata", "jdk.zipfs", "jdk.accessibility", "jdk.net", "java.security.jgss", "jdk.httpserver").joinToString(","),
+        "--include-locales=fr,en", "--strip-debug", "--no-header-files", "--no-man-pages", "--compress=2", "--output", output.absolutePath)
+}
+
+val linuxVlc by tasks.registering(Exec::class) {
+    val output = File(linuxBuild, "vlc")
+    inputs.file(file("packaging/linux/collect-vlc.sh"))
+    outputs.dir(output)
+    onlyIf { !hostWindows }
+    commandLine("bash", file("packaging/linux/collect-vlc.sh").absolutePath, output.absolutePath)
+}
+
+val linuxImage = tasks.register("linuxImage") {
+    group = "distribution"
+    description = "Dossier de l'AppImage : build/linux/TvSama.AppDir (AppRun, app, runtime, vlc)."
+    dependsOn(tasks.jar, linuxRuntime, linuxVlc, windowsIcon)
+    inputs.files(configurations.runtimeClasspath, tasks.jar, file("packaging/linux"))
+    outputs.dir(linuxAppDir)
+    doLast {
+        linuxAppDir.deleteRecursively()
+        val app = linuxAppDir.resolve("app").apply { mkdirs() }
+        val jars = configurations.runtimeClasspath.get().files
+            .filter { it.name.endsWith(".jar") && !it.name.contains("-windows") && !it.name.contains("-macos") } + tasks.jar.get().archiveFile.get().asFile
+        jars.forEach { jar ->
+            if (jar.name.startsWith("material-icons-extended")) stripIcons(jar, jars - jar, app.resolve(jar.name))
+            else jar.copyTo(app.resolve(jar.name), overwrite = true)
+        }
+        linuxBuild.resolve("runtime").copyRecursively(linuxAppDir.resolve("runtime"), overwrite = true)
+        // cp -a : garde les dates des plugins, notées dans le cache plugins.dat de libVLC.
+        project.exec { commandLine("cp", "-a", linuxBuild.resolve("vlc").absolutePath, linuxAppDir.resolve("vlc").absolutePath) }
+        val appRun = linuxAppDir.resolve("AppRun")
+        appRun.writeText(file("packaging/linux/AppRun").readText().replace("@VERSION@", appVersionName))
+        file("packaging/linux/TvSama.desktop").copyTo(linuxAppDir.resolve("tvsama.desktop"))
+        windowsBuild.resolve("icon/tvsama.png").copyTo(linuxAppDir.resolve("tvsama.png"))
+        windowsBuild.resolve("icon/tvsama.png").copyTo(linuxAppDir.resolve(".DirIcon"))
+        file("../LICENSE").takeIf { it.isFile }?.copyTo(linuxAppDir.resolve("LICENSE.txt"))
+        file("../app/src/main/assets/licenses").takeIf { it.isDirectory }?.copyRecursively(linuxAppDir.resolve("licenses"))
+        linuxAppDir.resolve("vlc/README.txt").writeText("libVLC (VideoLAN, LGPL/GPL). Sources : https://www.videolan.org/vlc/download-sources.html\n")
+        // Droits d'exécution : lanceur, Java et ses outils internes (jspawnhelper).
+        appRun.setExecutable(true, false)
+        linuxAppDir.resolve("runtime/bin").listFiles()!!.forEach { it.setExecutable(true, false) }
+        linuxAppDir.resolve("runtime/lib/jspawnhelper").takeIf { it.isFile }?.setExecutable(true, false)
+    }
+}
+
+// Runtime AppImage de type 2 (statique, FUSE 3) : https://github.com/AppImage/type2-runtime
+val appImageRuntime get() = linuxTools.resolve("runtime-x86_64").takeIf { it.isFile }
+    ?: error("Runtime AppImage absent : téléchargez runtime-x86_64 de AppImage/type2-runtime dans $linuxTools")
+
+tasks.register("linuxAppImage") {
+    group = "distribution"
+    description = "Version Linux portable : build/linux/TvSama-<version>-linux-x86_64.AppImage."
+    dependsOn(linuxImage)
+    val version = appVersionName.substringBefore('-')
+    val output = File(linuxBuild, "TvSama-$version-linux-x86_64.AppImage")
+    inputs.dir(linuxAppDir)
+    outputs.file(output)
+    doLast {
+        val squash = File(linuxBuild, "TvSama.squashfs").apply { delete() }
+        project.exec { commandLine("mksquashfs", linuxAppDir.absolutePath, squash.absolutePath, "-root-owned", "-noappend",
+            "-comp", "zstd", "-Xcompression-level", "19", "-b", "1M", "-quiet") }
+        output.outputStream().use { out ->
+            appImageRuntime.inputStream().use { it.copyTo(out) }
+            squash.inputStream().use { it.copyTo(out) }
+        }
+        squash.delete()
+        output.setExecutable(true, false)
+        logger.lifecycle("AppImage : ${output.path} (${output.length() / 1_000_000} Mo)")
+    }
 }

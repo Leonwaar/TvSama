@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TvSama
+Comment=Films, séries, animés et direct en simplifié
+Exec=AppRun %U
+Icon=tvsama
+Categories=AudioVideo;Video;Player;
+MimeType=x-scheme-handler/tvsama;
+Terminal=false
+StartupWMClass=fr-nekotv-desktop-MainKt

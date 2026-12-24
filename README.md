@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v1.24.3-C8F36B?style=flat-square&labelColor=080A0B">
+  <img alt="Version" src="https://img.shields.io/badge/version-v2.0.0-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Android" src="https://img.shields.io/badge/Android%20TV%20%26%20t%C3%A9l%C3%A9phone-6.0%2B-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Lecteur" src="https://img.shields.io/badge/lecteur-Media3-C8F36B?style=flat-square&labelColor=080A0B">
@@ -124,6 +124,21 @@ C'est la même application qu'à la télévision ; le clavier tient lieu de tél
 (flèches, Entrée, Échap pour Retour, F11 pour le plein écran). Détails dans
 [windows/README.md](windows/README.md).
 
+### Linux
+
+Téléchargez `TvSama-X.Y.Z-linux-x86_64.AppImage`, rendez-le exécutable (clic droit >
+Propriétés > « Exécutable comme un programme », ou `chmod +x`), puis lancez-le : un seul
+fichier, sans installation ni droits administrateur, avec Java et le lecteur inclus. Ubuntu
+22.04 ou plus récent, et la plupart des distributions de 2022 et après (64 bits). Les données
+sont dans `~/.local/share/TvSama` et l'AppImage se met à jour elle-même depuis les releases.
+
+### Versions
+
+Une release porte le numéro de l'application : la release `v2.0.0` contient l'APK et les
+`.exe` de TvSama v2.0.0. Le dernier chiffre augmente pour un correctif (v2.0.1), le deuxième
+pour des nouveautés (v2.1.0). Les builds de développement (`assembleDebug`) affichent un
+suffixe, par exemple `v2.0.0-dev`, et ne sont jamais publiés.
+
 ## Compiler
 
 Prérequis : JDK 17 et Android SDK 36.
@@ -171,11 +186,10 @@ active avec `-PnetworkAudit=true` ; leurs rapports sont écrits dans `verificati
 ```
 app/               Application Android TV et téléphone (Kotlin, Compose, Media3)
 streamflix/        Bibliothèque des fournisseurs, dérivée de StreamFlix Reborn
-windows/           Version Windows (.exe) : mêmes sources que l'application Android
-windows/electron/  Ancien portage Electron, conservé pour référence
+windows/           Version PC (Windows .exe, Linux AppImage) : mêmes sources que l'application Android
 releases-server/   Petit serveur HTTP des sorties cinéma
 scripts/           Outils de construction et de nettoyage
-docs/              Visuels du README et notes de version Windows
+docs/              Visuels du README
 verification/      Rapports des audits réseau (générés, non versionnés)
 ```
 

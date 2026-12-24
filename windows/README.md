@@ -1,4 +1,4 @@
-# TvSama pour Windows
+# TvSama pour Windows et Linux
 
 La version Windows est l'application Android elle-même : les sources de `app/` et de
 `streamflix/` sont compilées telles quelles pour le bureau (Kotlin JVM et Compose
@@ -95,6 +95,28 @@ Le paquet contient :
 - `runtime/` : Java 17 réduit aux modules utilisés (jlink) ;
 - `app/` : les jars de l'application, avec seulement les icônes Material qu'elle utilise ;
 - `vlc/` : libVLC sans interface, encodeurs ni modules de capture.
+
+## Linux
+
+Le même module construit la version Linux : une AppImage, un seul fichier sans installation.
+
+```bash
+./gradlew -p windows linuxAppImage        # build/linux/TvSama-X.Y.Z-linux-x86_64.AppImage
+```
+
+Il faut `mksquashfs` (paquet `squashfs-tools`), libVLC (`vlc-bin`, `vlc-plugin-base`) et le
+runtime AppImage `runtime-x86_64` de [AppImage/type2-runtime](https://github.com/AppImage/type2-runtime)
+dans `../../outils/linux-dl` (ou `-PlinuxTools=…`). L'AppImage reprend le Java, la glibc et
+le libVLC de la machine qui la construit : construite sur Ubuntu 22.04 (workflow
+`.github/workflows/linux-desktop.yml`), elle tourne sur Ubuntu 22.04 et les distributions plus
+récentes. Les pilotes graphiques, le son (PulseAudio ou PipeWire), les polices et X11/Wayland
+restent ceux du système.
+
+- Données : `~/.local/share/TvSama` (ou `$XDG_DATA_HOME/TvSama`), conservées d'une version à
+  l'autre.
+- Mise à jour : l'application trouve l'AppImage dans la dernière release, vérifie son empreinte
+  et remplace le fichier sur place, sous le même nom, puis se relance.
+- Sans FUSE (certains conteneurs) : `APPIMAGE_EXTRACT_AND_RUN=1 ./TvSama-….AppImage`.
 
 ## Vérifié
 

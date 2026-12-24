@@ -11,12 +11,12 @@ import kotlin.test.assertTrue
 class UpdatePackageTest {
     private val context = object : android.content.ContextWrapper(null) {}
     @Test fun choisitL_installateurWindowsDeLaRelease() {
-        assertTrue(UpdatePackage.isAsset("TvSama-1.24.1-windows-setup.exe"))
-        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1.apk"))
-        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows-portable.zip"))
-        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows.msi"))
-        assertFalse(UpdatePackage.isAsset("TvSama.exe"))
-        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows-portable.exe"))
+        assertTrue(UpdatePackage.isAsset("TvSama-1.24.1-windows-setup.exe", portable = false))
+        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1.apk", portable = false))
+        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows-portable.zip", portable = false))
+        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows.msi", portable = false))
+        assertFalse(UpdatePackage.isAsset("TvSama.exe", portable = false))
+        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows-portable.exe", portable = false))
     }
 
     @Test fun laVersionPortablePrendL_exePortable() {
@@ -56,14 +56,33 @@ class UpdatePackageTest {
     }
 
     @Test fun refuseCeQuiN_estPasUnInstallateurInnoSetup() {
-        UpdatePackage.verify(context, exe("Inno Setup Setup Data (6.4.0)"))
-        assertFailsWith<IllegalStateException> { UpdatePackage.verify(context, exe()) }
+        UpdatePackage.verifyInstaller(exe("Inno Setup Setup Data (6.4.0)"))
+        assertFailsWith<IllegalStateException> { UpdatePackage.verifyInstaller(exe()) }
         val html = File.createTempFile("page", ".exe").apply { deleteOnExit(); writeText("<!DOCTYPE html><html>Inno Setup</html>") }
-        assertFailsWith<IllegalStateException> { UpdatePackage.verify(context, html) }
+        assertFailsWith<IllegalStateException> { UpdatePackage.verifyInstaller(html) }
     }
 
     @Test fun lInstallateurConstruitEstAccepte() {
         val built = File("build/windows").listFiles()?.firstOrNull { UpdatePackage.isAsset(it.name) } ?: return
-        UpdatePackage.verify(context, built)
+        UpdatePackage.verifyInstaller(built)
+    }
+
+    @Test
+    fun laVersionLinuxPrendL_AppImage() {
+        assertTrue(UpdatePackage.isLinuxAsset("TvSama-2.0.0-linux-x86_64.AppImage"))
+        assertFalse(UpdatePackage.isLinuxAsset("TvSama-2.0.0-windows-portable.exe"))
+        assertFalse(UpdatePackage.isLinuxAsset("TvSama-2.0.0-linux-x86_64.AppImage.zsync"))
+        assertFalse(UpdatePackage.isLinuxAsset("app-x86_64-release.apk"))
+    }
+
+    @Test
+    fun uneAppImageSeReconnaitASonEnTete() {
+        val dir = kotlin.io.path.createTempDirectory("appimage").toFile()
+        try {
+            val good = File(dir, "a.AppImage").apply { writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 2, 1, 1, 0, 'A'.code.toByte(), 'I'.code.toByte(), 2, 0, 0, 0, 0, 0)) }
+            UpdatePackage.verifyAppImage(good)
+            val elf = File(dir, "b").apply { writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0)) }
+            assertFailsWith<IllegalStateException> { UpdatePackage.verifyAppImage(elf) }
+        } finally { dir.deleteRecursively() }
     }
 }
