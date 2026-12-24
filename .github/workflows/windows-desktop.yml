@@ -72,7 +72,8 @@ jobs:
           $cp = (@('windows\build\classes\kotlin\test') + (Get-ChildItem "$image\app\*.jar" | ForEach-Object FullName)) -join ';'
           & "$image\runtime\bin\java.exe" "-Dtvsama.vlc=$image\vlc" "-Dtvsama.debugPlayer=2" "-Djava.awt.headless=true" -cp $cp fr.nekotv.desktop.player.PlayerSmokeKt $video *> player.log
           $code = $LASTEXITCODE
-          Select-String -Path player.log -Pattern 'essai\]|hw decoder|d3d11va|dxva2|using video decoder' | Select-Object -First 25 | ForEach-Object Line
+          Select-String -Path player.log -Pattern 'hw decoder|for hardware decoding|CreateVideoService|GetDecoderDeviceGuids' | Select-Object -First 12 | ForEach-Object Line
+          Select-String -Path player.log -Pattern 'essai\]' | ForEach-Object Line
           if ($code -ne 0) { Get-Content player.log -Tail 60 }
           exit $code
 
