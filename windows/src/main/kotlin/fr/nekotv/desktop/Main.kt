@@ -18,6 +18,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.onFocusChanged
@@ -122,6 +123,8 @@ fun main(args: Array<String>) {
                 val keys = java.awt.KeyEventDispatcher { event ->
                     val owner = event.component?.let { javax.swing.SwingUtilities.getWindowAncestor(it) ?: it as? java.awt.Window }
                     if (owner !== window) false
+                    // Ctrl + / Ctrl − / Ctrl 0 : taille de l'interface, avant l'activité.
+                    else if (!pip && DesktopZoom.handle(event)) true
                     else top()?.let { routeKey(it, event, onToggleFullscreen = { userFullscreen = !userFullscreen }) } ?: false
                 }
                 java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(keys)
@@ -161,11 +164,13 @@ private fun resume(activity: ComponentActivity) {
 private fun Host(activity: ComponentActivity, pip: Boolean, leavePip: () -> Unit) {
     val screenDensity = LocalDensity.current
     var sizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize(1920, 1080)) }
-    // Même grille que sur la télévision : la fenêtre est vue comme un écran de 960 × 540 dp au moins.
-    val density = remember(sizePx, screenDensity) {
+    // Même grille que sur la télévision : la fenêtre est vue comme un écran de 960 × 540 dp, que la
+    // taille de l'interface (DesktopZoom, 75 % par défaut sur PC) agrandit.
+    val zoom = DesktopZoom.percent.intValue / 100f
+    val density = remember(sizePx, screenDensity, zoom) {
         val fit = minOf(sizePx.width / TV_WIDTH_DP, sizePx.height / TV_HEIGHT_DP)
         // Comme une télévision : toute l'interface tient dans la fenêtre, quelle que soit sa taille.
-        Density(if (pip) fit.coerceAtLeast(.3f) else fit.coerceIn(.5f, 4f), 1f)
+        Density(if (pip) fit.coerceAtLeast(.3f) else (fit * zoom).coerceIn(.5f, 4f), 1f)
     }
     val refresh = remember { java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.displayMode.refreshRate.toFloat() }
     LaunchedEffect(sizePx, density) { DesktopRuntime.updateWindow(sizePx.width, sizePx.height, density.density, refresh) }
@@ -182,6 +187,11 @@ private fun Host(activity: ComponentActivity, pip: Boolean, leavePip: () -> Unit
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                    // Ctrl + molette : taille de l'interface, comme dans un navigateur.
+                    if (!pip && event.type == androidx.compose.ui.input.pointer.PointerEventType.Scroll && event.keyboardModifiers.isCtrlPressed) {
+                        val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                        if (dy != 0f) { DesktopZoom.step(if (dy < 0) +1 else -1); event.changes.forEach { it.consume() }; continue }
+                    }
                     val position = event.changes.firstOrNull()?.position
                     val motion = android.view.MotionEvent.obtain(System.currentTimeMillis(), System.currentTimeMillis(),
                         android.view.MotionEvent.ACTION_MOVE, position?.x ?: 0f, position?.y ?: 0f, 0)

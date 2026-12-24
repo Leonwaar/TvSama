@@ -29,10 +29,23 @@ internal object UpdatePackage {
      * appliqué. Son empreinte vaut alors celle du paquet installé, comme l'APK sur Android.
      */
     fun installedFingerprint(context: Context, sha256: (File) -> String): String? {
+        packageFingerprint()?.let { return it }
         val prefs = context.getSharedPreferences("tvsama_updates", Context.MODE_PRIVATE)
         val downloadedBy = prefs.getLong("pending_built_at", 0L)
         return prefs.getString("pending_hash", null)?.takeIf { downloadedBy != 0L && downloadedBy != BuildConfig.BUILT_AT_MILLIS }
     }
+
+    /**
+     * Empreinte du paquet qui a installé (ou décompressé) cette copie : l'installateur et l'exe
+     * portable l'écrivent dans package.sha256, à côté de TvSama.exe. Comme l'APK sur Android, elle
+     * vaut celle du fichier de la release quand c'est la même version.
+     */
+    internal fun packageFingerprint(appDir: File? = DesktopRuntime.executable?.parentFile): String? =
+        appDir?.resolve(PACKAGE_HASH)?.takeIf { it.isFile }
+            ?.let { runCatching { it.readText().trim().lowercase() }.getOrNull() }
+            ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }?.let { "sha256:$it" }
+
+    const val PACKAGE_HASH = "package.sha256"
 
     fun markPending(editor: SharedPreferences.Editor): SharedPreferences.Editor =
         editor.putLong("pending_built_at", BuildConfig.BUILT_AT_MILLIS)

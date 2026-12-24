@@ -25,6 +25,17 @@ class UpdatePackageTest {
         assertFalse(UpdatePackage.isAsset("TvSama-1.24.2-windows-portable.zip", portable = true))
     }
 
+    @Test fun l_empreinteDuPaquetInstalleEstCelleDeLaRelease() {
+        val dir = kotlin.io.path.createTempDirectory("installe").toFile()
+        kotlin.test.assertNull(UpdatePackage.packageFingerprint(dir))
+        val hash = "f998797da512a860786d646895bde2b6a1a2a7db99fe6d423d96edb4c160a9be"
+        File(dir, UpdatePackage.PACKAGE_HASH).writeText(hash.uppercase() + "\r\n")
+        kotlin.test.assertEquals("sha256:$hash", UpdatePackage.packageFingerprint(dir))
+        File(dir, UpdatePackage.PACKAGE_HASH).writeText("abc")
+        kotlin.test.assertNull(UpdatePackage.packageFingerprint(dir))
+        dir.deleteRecursively()
+    }
+
     @Test fun remplaceL_exePortableSurPlace() {
         val dir = kotlin.io.path.createTempDirectory("portable").toFile()
         val exe = File(dir, "TvSama-1.24.1-windows-portable.exe").apply { writeText("ancienne") }

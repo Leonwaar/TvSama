@@ -26,8 +26,10 @@ temps de l'installation silencieuse et se relance.
 
 ## Utilisation
 
-Le PC se comporte comme un téléviseur : l'interface est dessinée sur la même grille de
-960 × 540 dp et s'adapte à la fenêtre.
+Le PC se comporte comme un téléviseur : l'interface est la même et s'adapte à la fenêtre. On
+s'assoit plus près d'un écran d'ordinateur que d'une télévision : elle s'affiche par défaut à
+75 % de sa taille TV (grille de 1280 × 720 dp au lieu de 960 × 540). Ctrl + / Ctrl − change la
+taille, de 50 à 125 %, Ctrl 0 revient à 75 % ; le choix est gardé.
 
 | Touche | Action |
 | --- | --- |
@@ -36,6 +38,7 @@ Le PC se comporte comme un téléviseur : l'interface est dessinée sur la même
 | Échap | Retour |
 | Menu contextuel | Menu |
 | F11 | Plein écran |
+| Ctrl + / Ctrl − / Ctrl 0 | Taille de l'interface (aussi Ctrl + molette) |
 
 La souris marche aussi. Le téléphone se jumelle comme avec la télévision (même Wi-Fi, QR
 de la page Télécommande). Windows peut demander d'autoriser TvSama sur le réseau privé au
