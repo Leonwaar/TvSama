@@ -58,6 +58,7 @@ fun main(args: Array<String>) {
     Paths.portableDir()?.let(fr.nekotv.PortableUpdate::cleanUp)
     CrashReports.install()
     DesktopJournal.install()
+    SystemTrust.install() // avant toute connexion HTTPS
     NativeLibraries.install()
     DesktopRuntime.versionName = fr.nekotv.BuildConfig.VERSION_NAME
     DesktopRuntime.versionCode = fr.nekotv.BuildConfig.VERSION_CODE

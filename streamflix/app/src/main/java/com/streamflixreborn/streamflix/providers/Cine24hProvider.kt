@@ -77,7 +77,7 @@ object Cine24hProvider : Provider {
         coroutineScope {
             try {
                 // Caricamento parallelo istantaneo delle sezioni
-                val bannerAsync = async { getDocument("$baseUrl/release/2025/") }
+                val bannerAsync = async { getDocument("$baseUrl/release/${java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)}/") }
                 val moviesAsync = async { getDocument("$baseUrl/estrenos/?type=movies") }
                 val tvAsync = async { getDocument("$baseUrl/estrenos/?type=series") }
 

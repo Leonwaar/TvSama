@@ -32,8 +32,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 23
         targetSdk = 36
-        versionCode = 144
-        versionName = "v2.0.1"
+        versionCode = 145
+        versionName = "v2.0.2"
         buildConfigField("long", "BUILT_AT_MILLIS", "${System.currentTimeMillis()}L")
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("String", "TMDB_READ_TOKEN", "\"$tmdbReadToken\"")

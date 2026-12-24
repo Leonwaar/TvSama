@@ -105,4 +105,51 @@ class SourceDirectoryTest {
         org.junit.Assert.assertTrue(snapshot.all { it.url.startsWith("https://") && it.status == "active" })
         org.junit.Assert.assertTrue(snapshot.any { it.slug == "wiflix" } && snapshot.any { it.slug == "voir-drama" })
     }
+
+    @Test fun theWikiSourceOnGithubGivesTheSameFrenchSitesAndTheirMirrors() {
+        val markdown = """
+# ► Spanish / Español
+## ▷ Streaming
+* [flemmix](https://wrong.example/) - Movies
+# ► French / Français
+## ▷ Torrenting
+* [⁠C411](https://c411.org/) - Video
+## ▷ Streaming
+* ⭐ **[⁠FlixVison](https://flixvision.xyz/)** - Movies / TV / Anime
+* [French Stream](https://fs27.lol/), [2](https://fsurl.top/) - Movies / TV / Anime / [Status](https://fstream.info/)
+* [⁠Purstream](https://purstream.wiki/) - Movies / TV / Anime
+* [flemmix](https://flemmix.party/) - Movies / TV / Anime / [Mirrors](https://ww1.wiflix-adresses.fun/) / [Telegram](https://t.me/flemmixwiflix)
+* [anime-sama](https://anime-sama.tv/), [2](https://anime-sama.pw/) - Anime
+# ► German / Deutsch
+## ▷ Streaming
+* [vostfree](https://wrong.example/) - Anime
+""".trimIndent()
+        val records = SourceDirectory.parseWikiMarkdown(markdown)
+        assertEquals(listOf("https://fs27.lol/", "https://fsurl.top/"), records.filter { it.name == "FrenchStream" }.map { it.url })
+        assertEquals(listOf("https://purstream.wiki/"), records.filter { it.name == "Purstream" }.map { it.url })
+        assertEquals(listOf("https://flemmix.party/"), records.filter { it.name == "Wiflix" }.map { it.url })
+        assertEquals(2, records.count { it.name == "Anime-Sama" })
+        assertFalse(records.any { "wrong" in it.url || "fstream.info" in it.url || "wiflix-adresses" in it.url || "c411" in it.url })
+    }
+
+    @Test fun numberedMirrorsOfTheWikiPageBelongToTheNamedSite() {
+        val document = Jsoup.parse("""<h2>French / Français</h2><h3>Streaming</h3><ul>
+            <li><a href="https://fs27.lol/">French Stream</a>, <a href="https://fsurl.top/">2</a> - <a href="https://fstream.info/">Status</a></li></ul>""")
+        assertEquals(listOf("https://fs27.lol/", "https://fsurl.top/"), SourceDirectory.parseWiki(document).map { it.url })
+    }
+
+    @Test fun numberedDomainsAreGuessedForward() {
+        assertEquals(listOf("https://fs28.lol/", "https://fs29.lol/", "https://fs30.lol/"), SourceDirectory.rotationGuesses("https://fs27.lol/"))
+        assertEquals("https://w17.french-manga.net/", SourceDirectory.rotationGuesses("https://w16.french-manga.net/").first())
+        assertEquals("https://www.site09.example/", SourceDirectory.rotationGuesses("https://www.site08.example/").first())
+        assertTrue(SourceDirectory.rotationGuesses("https://papadustreami.quest/").isEmpty())
+    }
+
+    @Test fun theDirectoryKeptOnTheDeviceSurvivesARestart() {
+        val entries = listOf(DirectorySource("Wiflix", "wiflix", "https://flemmix.new/", "active"),
+            DirectorySource("Coflix", "coflix", "", "down", "AdressesDirect", "https://adressesdirect.com/websites/coflix"))
+        assertEquals(entries, SourceDirectory.decode(SourceDirectory.encode(entries)))
+        assertTrue(SourceDirectory.decode("""[{"name":"X","slug":"x","url":"http://insecure.example/","status":"active"}]""").isEmpty())
+        assertTrue(SourceDirectory.decode("pas du json").isEmpty())
+    }
 }

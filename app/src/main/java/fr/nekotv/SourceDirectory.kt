@@ -99,7 +99,8 @@ object SourceDirectory {
     private var wikiRetryAfter = 0L
     private val wikiNames = mapOf("tvradiozap" to "TVradioZap", "frenchstream" to "FrenchStream", "frembed" to "Frembed", "movix" to "Movix",
         "kidraz" to "Kidraz", "myfluneo" to "MyFluneo", "flemmix" to "Wiflix", "voiranime" to "Voiranime",
-        "vostfree" to "Vostfree", "franime" to "FRAnime", "animesama" to "Anime-Sama", "frenchanime" to "FrenchAnime", "animeko" to "AnimeKO")
+        "vostfree" to "Vostfree", "franime" to "FRAnime", "animesama" to "Anime-Sama", "frenchanime" to "FrenchAnime", "animeko" to "AnimeKO",
+        "purstream" to "Purstream", "dessinanime" to "DessinAnime", "coflix" to "Coflix", "papadustream" to "Papadustream", "wiflix" to "Wiflix")
     private val client by lazy { NetworkClient.default.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
 
     private fun fetchPublic(address: String, accept: String): String = client.newCall(Request.Builder().url(address)
@@ -141,7 +142,11 @@ object SourceDirectory {
             check(System.currentTimeMillis() >= wikiRetryAfter) { "Wiki temporairement indisponible" }
             val records = wikiCache?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000 }?.second
                 ?: try {
-                    parseWiki(Jsoup.parse(fetchPublic("https://fmhy.net/non-english", "text/html"), "https://fmhy.net/non-english"))
+                    // The wiki's site first, then its source on GitHub: the list survives a change of domain.
+                    val fromSite = runCatching {
+                        parseWiki(Jsoup.parse(fetchPublic("https://fmhy.net/non-english", "text/html"), "https://fmhy.net/non-english"))
+                    }.getOrDefault(emptyList())
+                    fromSite.ifEmpty { parseWikiMarkdown(fetchPublic(WIKI_SOURCE, "text/plain")) }
                         .also { check(it.isNotEmpty()) { "Adresses du wiki non reconnues" }; wikiCache = System.currentTimeMillis() to it }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { wikiRetryAfter = System.currentTimeMillis() + 60_000; throw e }
@@ -170,17 +175,95 @@ object SourceDirectory {
         return records.distinctBy { it.url }.take(4)
     }
 
+    /** The wiki's own source (GitHub): same list as fmhy.net, readable even if that domain disappears. */
+    const val WIKI_SOURCE = "https://raw.githubusercontent.com/fmhy/edit/main/docs/non-english.md"
+
+    internal fun parseWikiMarkdown(markdown: String): List<DirectorySource> {
+        val records = mutableListOf<DirectorySource>()
+        var french = false
+        var streaming = false
+        val link = Regex("""\[([^\]]+)]\((https?://[^)\s]+)\)""")
+        for (line in markdown.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("# ")) { french = trimmed.contains("French / Français", true); streaming = false; continue }
+            if (trimmed.startsWith("## ")) { streaming = french && trimmed.contains("Streaming", true); continue }
+            if (!streaming || !trimmed.startsWith("*")) continue
+            var current: Pair<String, String>? = null
+            // Only the links before " - " name the site and its mirrors; later ones are notes (Status, Discord…).
+            val head = trimmed.substringBefore(" - ")
+            for (match in link.findAll(head)) {
+                val text = match.groupValues[1].replace("\u2060", "").replace("*", "").trim()
+                val label = text.lowercase().filter(Char::isLetterOrDigit)
+                current = when {
+                    wikiNames[label] != null -> wikiNames[label]!! to label
+                    text.matches(Regex("[2-9]")) -> current
+                    else -> null
+                }
+                val (name, slug) = current ?: continue
+                val address = safeDirectoryAddress(match.groupValues[2]) ?: continue
+                records += DirectorySource(name, slug, address, "candidate", "Wiki FMHY", WIKI_SOURCE)
+            }
+        }
+        return records.distinctBy { "${it.name}|${it.url}" }
+    }
+
+    /**
+     * Sites that rotate by number ("fs27.lol" → "fs28.lol", "w16.…" → "w17.…"): the next few
+     * numbers of the first label. Each guess is still checked against the site's real catalogue.
+     */
+    internal fun rotationGuesses(address: String, count: Int = 3): List<String> {
+        val url = address.toHttpUrlOrNull() ?: return emptyList()
+        val labels = url.host.split('.')
+        val index = if (labels.first() == "www" && labels.size > 2) 1 else 0
+        val label = labels[index]
+        val number = Regex("\\d+").findAll(label).lastOrNull() ?: return emptyList()
+        if (number.value.length > 4) return emptyList()
+        val value = number.value.toInt()
+        return (1..count).map { step ->
+            val next = (value + step).toString().padStart(number.value.length, '0')
+            val host = labels.toMutableList().apply { this[index] = label.replaceRange(number.range, next) }.joinToString(".")
+            url.newBuilder().host(host).build().toString()
+        }.mapNotNull(::safeDirectoryAddress)
+    }
+
+    /** The directory as last received, kept on the device: a restart no longer falls back to the release's snapshot. */
+    internal fun encode(entries: List<DirectorySource>): String = org.json.JSONArray(entries.map {
+        JSONObject().put("name", it.name).put("slug", it.slug).put("url", it.url).put("status", it.status)
+            .put("origin", it.origin).put("record", it.recordUrl ?: JSONObject.NULL)
+    }).toString()
+
+    internal fun decode(json: String?): List<DirectorySource> = runCatching {
+        val array = org.json.JSONArray(json ?: return emptyList())
+        (0 until array.length()).mapNotNull { i ->
+            val o = array.getJSONObject(i)
+            val url = o.optString("url")
+            if (url.isNotEmpty() && safeDirectoryAddress(url) == null) return@mapNotNull null
+            DirectorySource(o.getString("name"), o.getString("slug"), url, o.getString("status"), o.optString("origin", "OùStreamer"),
+                o.optString("record").takeIf { it.isNotBlank() && it != "null" })
+        }
+    }.getOrDefault(emptyList())
+
     internal fun parseWiki(document: Document): List<DirectorySource> {
         var section = document.select("h2").firstOrNull { it.text().contains("French / Français", true) }?.nextElementSibling()
         var streaming = false
         val records = mutableListOf<DirectorySource>()
         while (section != null && section.tagName() != "h2") {
             if (section.tagName() == "h3") streaming = section.text().contains("Streaming", true)
-            if (streaming) section.select("li a[href]").forEach { link ->
-                val label = link.text().lowercase().filter(Char::isLetterOrDigit)
-                val name = wikiNames[label] ?: return@forEach
-                val address = safeDirectoryAddress(link.absUrl("href")) ?: return@forEach
-                records += DirectorySource(name, label, address, "candidate", "Wiki FMHY", "https://fmhy.net/non-english")
+            if (streaming) section.select("li").forEach { row ->
+                // "[French Stream](…), [2](…)": the numbered links are mirrors of the named site.
+                var current: Pair<String, String>? = null
+                row.select("a[href]").forEach { link ->
+                    val text = link.text().trim()
+                    val label = text.lowercase().filter(Char::isLetterOrDigit)
+                    current = when {
+                        wikiNames[label] != null -> wikiNames[label]!! to label
+                        text.matches(Regex("[2-9]")) -> current
+                        else -> null
+                    }
+                    val (name, slug) = current ?: return@forEach
+                    val address = safeDirectoryAddress(link.absUrl("href")) ?: return@forEach
+                    records += DirectorySource(name, slug, address, "candidate", "Wiki FMHY", "https://fmhy.net/non-english")
+                }
             }
             section = section.nextElementSibling()
         }

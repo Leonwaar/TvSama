@@ -49,6 +49,11 @@ object SourceAddresses {
         catch (_: UninitializedPropertyAccessException) { fallback }
     fun pending(name: String): String? = preferences.getString("pending:$name", null)
 
+    /** Every address this site has had on this device (origins only): sites often come back to an older one. */
+    fun knownOrigins(name: String): Set<String> = try {
+        preferences.getStringSet("origins:$name", emptySet()).orEmpty()
+    } catch (_: UninitializedPropertyAccessException) { emptySet() }
+
     /** An address the user typed: kept as is, the automatic directories no longer replace it. */
     fun custom(name: String): String? = preferences.getString("custom:$name", null)
     fun pinCustom(name: String, address: String) { preferences.edit().putString("custom:$name", address.trimEnd('/') + "/").apply() }

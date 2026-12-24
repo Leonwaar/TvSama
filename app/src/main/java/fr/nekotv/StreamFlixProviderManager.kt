@@ -296,11 +296,15 @@ class StreamFlixProviderManager private constructor() {
     private val browseOrders = ConcurrentHashMap<String, List<String>>()
 
     private suspend fun <T> attempt(name: String, fallback: T, timeoutMillis: Long = 25_000, block: suspend () -> T): T = try {
-        withTimeout(timeoutMillis) { block() }.also { statuses[name] = "Disponible"; recentFailures.remove(name) }
+        withTimeout(timeoutMillis) { block() }.also {
+            statuses[name] = "Disponible"; recentFailures.remove(name)
+            ProviderReliability.record(preferences, name, ok = true)
+        }
     } catch (e: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive()
         Log.d("TvSama", "Provider $name: délai ${timeoutMillis} ms dépassé")
         recentFailures[name] = System.currentTimeMillis()
+        ProviderReliability.record(preferences, name, ok = false)
         statuses[name] = "Délai dépassé"; fallback
     } catch (e: CancellationException) { throw e
     } catch (e: LinkageError) {
@@ -313,7 +317,10 @@ class StreamFlixProviderManager private constructor() {
         val protected = protectedAccess(e.message)
         if (protected && health[name]?.startsWith("✓") != true) health[name] = "⚠ Validation du site requise · ouvrez « Ouvrir le site »"
         // A 404 usually means "this title is not on the site", not a broken site.
-        if (!Regex("\\b404\\b").containsMatchIn(e.message.orEmpty())) recentFailures[name] = System.currentTimeMillis()
+        if (!Regex("\\b404\\b").containsMatchIn(e.message.orEmpty())) {
+            recentFailures[name] = System.currentTimeMillis()
+            ProviderReliability.record(preferences, name, ok = false)
+        }
         statuses[name] = "${if (protected) "Validation requise" else "Indisponible"} • ${e.message?.take(70) ?: "erreur réseau"}"
         fallback
     }
@@ -343,6 +350,8 @@ class StreamFlixProviderManager private constructor() {
                 else -> it !is IptvProvider
             }
         }.sortedBy { catalogueProviderPriority(it.name, category) }
+            // What each site really did (kept across launches) reorders the fixed preference.
+            .let { ProviderReliability.arrange(it, { p -> p.name }, { name -> ProviderReliability.get(preferences, name) }) }
     }
 
     fun browseFirstRoundPages(category: String): Int =
@@ -613,6 +622,7 @@ class StreamFlixProviderManager private constructor() {
         return useAddress(name, validated ?: candidate, custom = false)
     }
     suspend fun retrySourceAccess(name: String) {
+        ProviderReliability.reset(preferences, name)
         applyPendingAddress(name)
     }
 
@@ -708,15 +718,24 @@ class StreamFlixProviderManager private constructor() {
         } }.awaitAll().flatten()
     }
 
+    private val DIRECTORY_SAVED = "directory_entries"
+
     suspend fun refreshDirectory(force: Boolean = true): List<DirectorySource> = directoryLock.withLock {
         if (!force && System.currentTimeMillis() - directoryCheckedAt < 5 * 60_000L) return@withLock directoryEntries
         directoryResults.clear()
-        val entries = try { SourceDirectory.loadFrench().also { directoryResults["OùStreamer"] = SourceDirectory.lastReport } }
+        val entries = try {
+            SourceDirectory.loadFrench().also {
+                directoryResults["OùStreamer"] = SourceDirectory.lastReport
+                if (it.isNotEmpty()) preferences.edit().putString(DIRECTORY_SAVED, SourceDirectory.encode(it)).apply()
+            }
+        }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             directoryResults["OùStreamer"] = (e.message?.takeIf { "réserve" in it } ?: "Annuaire indisponible") +
                 " · dernières adresses conservées, redirections et annuaires de secours utilisés"
-            SourceDirectory.fallbackEntries(directoryEntries.filter { it.origin == "OùStreamer" })
+            // Last directory received (this session, then the one kept on the device), then the release's snapshot.
+            SourceDirectory.fallbackEntries(directoryEntries.filter { it.origin == "OùStreamer" }
+                .ifEmpty { SourceDirectory.decode(preferences.getString(DIRECTORY_SAVED, null)) })
         }
         val backupEntries = java.util.Collections.synchronizedList(mutableListOf<DirectorySource>())
         val aliases = mapOf("Wiflix" to "wiflix", "MyFluneo" to "fluneo",
@@ -729,7 +748,7 @@ class StreamFlixProviderManager private constructor() {
         val sources = providers.map { it.name to it.baseUrl } + defaultExternalSources.map { it.name to it.url }
         coroutineScope { sources.distinctBy { it.first.lowercase() }.map { (name, previous) -> async {
             addressChecks.withPermit {
-                val completed = withTimeoutOrNull(45_000) {
+                val completed = withTimeoutOrNull(90_000) {
                     val primary = selectDirectoryEntry(entries, aliases, name)
                     val provider = providers.firstOrNull { it.name == name }
                     if (!force && provider != null && UserPreferences.getProviderCache(provider, UserPreferences.PROVIDER_AUTOUPDATE) == "false")
@@ -741,7 +760,8 @@ class StreamFlixProviderManager private constructor() {
                     }
                     var issue = primary?.takeIf { it.status !in setOf("active", "redirected") }
                         ?.let { "${reportedDirectoryStatus(it.status)} (OùStreamer)" }
-                    suspend fun validate(entry: DirectorySource): String? {
+                    // A guessed address that asks for a human check proves nothing: it is never offered.
+                    suspend fun validate(entry: DirectorySource, guessed: Boolean = false): String? {
                         if (entry.status !in setOf("active", "redirected", "candidate")) return null
                         val compatibleAddress = if (name == "Anime-Ultime" && URL(entry.url).host.endsWith("anime-ultime.net"))
                             "https://v5.anime-ultime.net/" else entry.url
@@ -755,6 +775,7 @@ class StreamFlixProviderManager private constructor() {
                                 com.streamflixreborn.streamflix.providers.SourceAddressValidation.resolve(name, candidate)
                             }
                         } catch (e: com.streamflixreborn.streamflix.providers.SourceValidationRequired) {
+                            if (guessed) return null
                             com.streamflixreborn.streamflix.utils.SourceAddresses.rememberPending(name, e.address)
                             issue = "Validation du site requise · ouvrez « Ouvrir le site »"
                             null
@@ -772,6 +793,16 @@ class StreamFlixProviderManager private constructor() {
                         val probe = DirectorySource(name, "", current, "candidate", origin = "Redirection du site")
                         val followed = validate(probe)
                         if (followed != null) { replacement = followed; selectedEntry = probe } else issue = reported
+                    }
+                    if (replacement == null) {
+                        // Numbered domains ("fs27" → "fs28"): a missing name fails at DNS in milliseconds.
+                        val current = com.streamflixreborn.streamflix.utils.SourceAddresses.rewrite(previous)
+                        val reported = issue
+                        for (guess in SourceDirectory.rotationGuesses(current)) {
+                            val validated = validate(DirectorySource(name, "", guess, "candidate", origin = "Adresse suivante devinée"), guessed = true) ?: continue
+                            replacement = validated; selectedEntry = DirectorySource(name, "", guess, "candidate", origin = "Adresse suivante devinée"); break
+                        }
+                        if (replacement == null) issue = reported
                     }
                     if (replacement == null) {
                         val backups = try { SourceDirectory.fallback(name) }
@@ -799,6 +830,17 @@ class StreamFlixProviderManager private constructor() {
                             replacement = validated; selectedEntry = record; break
                         }
                     }
+                    if (replacement == null) {
+                        // Last resort: the addresses this site used before on this device (some come back).
+                        val reported = issue
+                        val current = com.streamflixreborn.streamflix.utils.SourceAddresses.rewrite(previous).trimEnd('/')
+                        for (old in com.streamflixreborn.streamflix.utils.SourceAddresses.knownOrigins(name).filter { it.trimEnd('/') != current }.sorted().take(4)) {
+                            val record = DirectorySource(name, "", "$old/", "candidate", origin = "Ancienne adresse du site")
+                            val validated = validate(record, guessed = true) ?: continue
+                            replacement = validated; selectedEntry = record; break
+                        }
+                        if (replacement == null) issue = reported
+                    }
                     val address = replacement
                     if (address == null) {
                         if (issue != null) addressWarnings[name] = issue!!
@@ -810,6 +852,7 @@ class StreamFlixProviderManager private constructor() {
                     val changed = com.streamflixreborn.streamflix.utils.SourceAddresses.update(name, previous, address)
                     provider?.let { UserPreferences.setProviderCache(it, UserPreferences.PROVIDER_URL, address) }
                     if (changed) {
+                        ProviderReliability.reset(preferences, name)
                         details.entries.removeIf { it.value.provider == name }
                         (provider as? com.streamflixreborn.streamflix.providers.CatalogueCacheProvider)?.clearCatalogueCache()
                         relatedLookups.clear(); streamCache.clear(); serverCache.clear(); cinemaMatches.clear()
@@ -820,12 +863,28 @@ class StreamFlixProviderManager private constructor() {
                 }
                 if (completed == null) {
                     addressWarnings[name] = "Recherche d’adresse trop lente · dernière adresse conservée"
-                    directoryResults[name] = "Vérification interrompue après 45 s · aucune panne du site déduite"
+                    directoryResults[name] = "Vérification interrompue après 90 s · aucune panne du site déduite"
                 }
         } } }.awaitAll() }
         directoryEntries = (entries + backupEntries.toList()).distinctBy { "${it.origin}|${it.slug}|${it.url}" }
         directoryCheckedAt = System.currentTimeMillis()
         directoryEntries
+    }
+
+    /** Extensions de torrents : collection Stremio relue chaque semaine, instances ressondées chaque jour. */
+    suspend fun maintainTorrentAddons() = withContext(Dispatchers.IO) {
+        if (!torrentsEnabled()) return@withContext
+        val job = currentCoroutineContext()[Job]
+        val fetch = { url: String ->
+            // The user is back: stop here, without counting the skipped probes as failures.
+            if (job?.isActive == false) throw CancellationException("Entretien interrompu")
+            runCatching {
+                fr.nekotv.torrent.StremioManifestParser.client.newCall(okhttp3.Request.Builder().url(url)
+                    .header("User-Agent", "TvSama/1.0").build()).execute().use { if (it.isSuccessful) it.body?.string()?.take(2_000_000) else null }
+            }.getOrNull()
+        }
+        fr.nekotv.torrent.StremioAddons.maintain(preferences, fetch)
+        fr.nekotv.torrent.TrackerList.maintain(preferences, fetch)
     }
 
     suspend fun refreshSources() = refreshLock.withLock { withContext(Dispatchers.IO) {

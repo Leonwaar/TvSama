@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v2.0.1-C8F36B?style=flat-square&labelColor=080A0B">
+  <img alt="Version" src="https://img.shields.io/badge/version-v2.0.2-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Android" src="https://img.shields.io/badge/Android%20TV%20%26%20t%C3%A9l%C3%A9phone-6.0%2B-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Lecteur" src="https://img.shields.io/badge/lecteur-Media3-C8F36B?style=flat-square&labelColor=080A0B">
@@ -107,6 +107,15 @@ puissant. Sur téléphone, elle sert aussi de télécommande pour la télévisio
   de requêtes simultanées, mémoire libérée dès qu'elle ne sert plus.
 - Les tâches de fond n'ont lieu que lorsque l'application ne fait rien d'autre.
 
+### Sans entretien
+- Adresses des sites retrouvées seules (annuaires, wiki FMHY y compris depuis GitHub, redirections,
+  adresses numérotées suivantes, anciennes adresses), toujours vérifiées sur le vrai catalogue.
+- Sites notés d'après ce qu'ils font réellement : ceux qui répondent passent devant, ceux qui sont
+  morts depuis des jours sont mis en sommeil puis réessayés.
+- Torrents depuis plusieurs extensions Stremio à la fois, nouvelles extensions découvertes seules,
+  trackers renouvelés chaque semaine.
+- Détails et limites : [docs/AUTONOMIE.md](docs/AUTONOMIE.md).
+
 ### Mises à jour
 - L'application vérifie les versions publiées dans les
   [Releases](https://github.com/Leonwaar/TvSama/releases) de ce dépôt et propose de les installer.
@@ -192,7 +201,7 @@ streamflix/        Bibliothèque des fournisseurs, dérivée de StreamFlix Rebor
 windows/           Version PC (Windows .exe, Linux AppImage) : mêmes sources que l'application Android
 releases-server/   Petit serveur HTTP des sorties cinéma
 scripts/           Outils de construction et de nettoyage
-docs/              Visuels du README
+docs/              Visuels du README, fonctionnement sans entretien (AUTONOMIE.md)
 verification/      Rapports des audits réseau (générés, non versionnés)
 ```
 
