@@ -32,6 +32,13 @@ object Vlc {
     fun log(message: String) { if (debug) println("[lecteur] $message") }
 
     /**
+     * Décodage logiciel par défaut. L'image passe par des rappels (vmem), et libVLC y coupe
+     * lui-même le décodage matériel : le forcer (D3D11VA, DXVA2) faisait planter la lecture sur
+     * de vrais GPU Windows. -Dtvsama.hwdecode=true le rétablit pour essai.
+     */
+    fun decoderOptions(property: String?): Array<String> = if (property == "true") arrayOf(":avcodec-hw=any") else emptyArray()
+
+    /**
      * Adresse d'un fichier local pour libVLC : file:///C:/… sous Windows. File.toURI() donne
      * file:/C:/…, que libVLC prend pour un chemin relatif et ne peut pas ouvrir.
      */
@@ -123,11 +130,7 @@ class VlcEngine(audioBoost: Boolean) {
     init {
         val filters = if (audioBoost) arrayOf(":audio-filter=compressor", ":compressor-makeup-gain=12", ":compressor-threshold=-18",
             ":compressor-ratio=4", ":compressor-knee=4") else emptyArray()
-        // Décodage matériel, comme MediaCodec sur Android. libVLC le coupe quand l'image est rendue
-        // par rappel (vmem) ; une option du média le rétablit : D3D11VA ou DXVA2 en mode copie,
-        // décodage logiciel si le GPU refuse. -Dtvsama.hwdecode=false pour le couper.
-        val hardware = if (System.getProperty("tvsama.hwdecode") != "false") arrayOf(":avcodec-hw=any") else emptyArray()
-        options = filters + hardware
+        options = filters + Vlc.decoderOptions(System.getProperty("tvsama.hwdecode"))
         player.videoSurface().set(Vlc.factory.videoSurfaces().newVideoSurface(object : BufferFormatCallback {
             override fun getBufferFormat(sourceWidth: Int, sourceHeight: Int): BufferFormat {
                 val scale = minOf(1.0, MAX_WIDTH.toDouble() / sourceWidth, MAX_HEIGHT.toDouble() / sourceHeight)
