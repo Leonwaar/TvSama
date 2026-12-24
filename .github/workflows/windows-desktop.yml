@@ -32,7 +32,9 @@ jobs:
           $tools = Join-Path $env:RUNNER_TEMP 'windows-tools'
           New-Item -ItemType Directory -Force -Path (Join-Path $tools 'vlc') | Out-Null
           $zip = Join-Path $tools 'vlc.zip'
-          Invoke-WebRequest "https://get.videolan.org/vlc/$env:VLC_VERSION/win64/vlc-$env:VLC_VERSION-win64.zip" -OutFile $zip
+          # Serveur principal de VideoLAN : get.videolan.org renvoie vers un miroir au hasard.
+          curl.exe -fsSL --retry 5 --retry-delay 10 -o $zip "https://download.videolan.org/pub/videolan/vlc/$env:VLC_VERSION/win64/vlc-$env:VLC_VERSION-win64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Téléchargement de VLC impossible' }
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:VLC_SHA256) { throw 'Empreinte de VLC inattendue' }
           Expand-Archive $zip -DestinationPath (Join-Path $tools 'vlc')
           "WINDOWS_TOOLS=$tools" >> $env:GITHUB_ENV
@@ -64,7 +66,7 @@ jobs:
           name: TvSama-windows
           path: |
             windows/build/windows/TvSama-*-windows-setup.exe
-            windows/build/windows/TvSama-*-windows-portable.zip
+            windows/build/windows/TvSama-*-windows-portable.exe
           if-no-files-found: error
 
       # L'application cherche « …windows-setup.exe » dans la dernière release pour se mettre à jour.
@@ -73,4 +75,4 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" windows/build/windows/TvSama-*-windows-setup.exe windows/build/windows/TvSama-*-windows-portable.zip --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" windows/build/windows/TvSama-*-windows-setup.exe windows/build/windows/TvSama-*-windows-portable.exe --clobber

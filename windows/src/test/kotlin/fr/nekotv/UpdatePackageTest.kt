@@ -16,6 +16,23 @@ class UpdatePackageTest {
         assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows-portable.zip"))
         assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows.msi"))
         assertFalse(UpdatePackage.isAsset("TvSama.exe"))
+        assertFalse(UpdatePackage.isAsset("TvSama-1.24.1-windows-portable.exe"))
+    }
+
+    @Test fun laVersionPortablePrendL_exePortable() {
+        assertTrue(UpdatePackage.isAsset("TvSama-1.24.2-windows-portable.exe", portable = true))
+        assertFalse(UpdatePackage.isAsset("TvSama-1.24.2-windows-setup.exe", portable = true))
+        assertFalse(UpdatePackage.isAsset("TvSama-1.24.2-windows-portable.zip", portable = true))
+    }
+
+    @Test fun remplaceL_exePortableSurPlace() {
+        val dir = kotlin.io.path.createTempDirectory("portable").toFile()
+        val exe = File(dir, "TvSama-1.24.1-windows-portable.exe").apply { writeText("ancienne") }
+        val update = File(dir, "telechargement.exe").apply { writeText("nouvelle") }
+        UpdatePackage.replacePortable(update, exe, launch = false)
+        kotlin.test.assertEquals("nouvelle", exe.readText())
+        kotlin.test.assertEquals(setOf(exe.name, update.name), dir.list()!!.toSet())
+        dir.deleteRecursively()
     }
 
     private fun exe(vararg extra: String): File {

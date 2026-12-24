@@ -154,7 +154,7 @@ fun UpdatePrompt(manual: Boolean = false) {
     }
     release?.let { candidate -> AlertDialog(onDismissRequest = { if (!busy) release = null },
         title = { Text("Mise à jour ${candidate.version}") },
-        text = { Text(if (busy) "Téléchargement et vérification de l’${UpdatePackage.NAME}…" else if (apk != null) UpdatePackage.READY else "Une nouvelle version de TvSama est disponible. $status") },
+        text = { Text(if (busy) "Téléchargement et vérification de l’${UpdatePackage.NAME}…" else if (apk != null) UpdatePackage.READY else "Une nouvelle version de TvSama est disponible." + (status.takeIf { it != "Nouvelle version disponible" }?.let { " $it" } ?: "")) },
         confirmButton = { TextButton(enabled = !busy, onClick = {
             scope.launch {
                 busy = true
