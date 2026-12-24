@@ -33,7 +33,7 @@ android {
         minSdk = 23
         targetSdk = 36
         versionCode = 143
-        versionName = "v1.24.3"
+        versionName = "v2.0.0"
         buildConfigField("long", "BUILT_AT_MILLIS", "${System.currentTimeMillis()}L")
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("String", "TMDB_READ_TOKEN", "\"$tmdbReadToken\"")
@@ -51,6 +51,8 @@ android {
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debugConfig")
+            // Builds de développement : jamais confondus avec une release (v2.0.0-dev).
+            versionNameSuffix = "-dev"
         }
         // Projector build: R8-optimised Compose/Media3 (far faster first frame than the
         // unoptimised debug build), unused resources removed, same signing key so it

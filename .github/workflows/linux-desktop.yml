@@ -1,0 +1,100 @@
+name: Linux (AppImage)
+on:
+  workflow_dispatch:
+  push:
+    paths: ['windows/**', 'app/src/main/**', 'streamflix/app/src/main/**', 'app/build.gradle.kts', '.github/workflows/linux-desktop.yml']
+  pull_request:
+    paths: ['windows/**', 'app/src/main/**', 'streamflix/app/src/main/**', 'app/build.gradle.kts', '.github/workflows/linux-desktop.yml']
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  linux:
+    # La plus ancienne distribution visée : l'AppImage reprend sa glibc, son Java et son libVLC,
+    # et tourne donc sur Ubuntu 22.04 et les distributions plus récentes.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: write # uniquement pour joindre l'AppImage à une release publiée
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: libVLC et outils de l'AppImage
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends vlc-bin vlc-plugin-base libvlc-dev squashfs-tools ffmpeg xvfb
+          mkdir -p "$RUNNER_TEMP/linux-tools"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/linux-tools/runtime-x86_64" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          echo "LINUX_TOOLS=$RUNNER_TEMP/linux-tools" >> "$GITHUB_ENV"
+
+      # Sans clé TMDb, l'accueil et les fiches seraient vides : pas de release sans elle.
+      - name: Clé TMDb
+        if: github.event_name == 'release'
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+        run: test -n "$TMDB_READ_TOKEN" || { echo "::error::Secret TMDB_READ_TOKEN absent (Settings > Secrets and variables > Actions)"; exit 1; }
+
+      - name: Tests et AppImage
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+        run: ./gradlew -p windows test linuxAppImage "-PlinuxTools=$LINUX_TOOLS" --no-daemon
+
+      # Lecture d'une vidéo H.264 par le lecteur de TvSama, avec le Java et le libVLC de l'AppImage.
+      - name: Lecture sous Linux
+        run: |
+          ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac "$RUNNER_TEMP/essai.mp4"
+          dir=windows/build/linux/TvSama.AppDir
+          # Le libVLC du système est retiré : seul celui de l'AppImage peut servir.
+          sudo apt-get remove -y -q vlc-bin vlc-plugin-base libvlc-dev libvlc5 libvlccore9 > /dev/null
+          LD_LIBRARY_PATH="$dir/vlc/lib" VLC_PLUGIN_PATH="$dir/vlc/plugins" "$dir/runtime/bin/java" "-Dtvsama.vlc=$dir/vlc" -Dtvsama.debugPlayer=2 -Djava.awt.headless=true \
+            -cp "windows/build/classes/kotlin/test:$dir/app/*" fr.nekotv.desktop.player.PlayerSmokeKt "$RUNNER_TEMP/essai.mp4" > player.log 2>&1 || { tail -60 player.log; exit 1; }
+          grep -a '\[essai\]' player.log
+
+      # L'AppImage elle-même démarre (sans écran réel : Xvfb) et ouvre sa fenêtre.
+      - name: Démarrage de l'AppImage
+        run: |
+          app=$(ls windows/build/linux/TvSama-*-linux-x86_64.AppImage)
+          export APPIMAGE_EXTRACT_AND_RUN=1 XDG_DATA_HOME="$RUNNER_TEMP/data"
+          xvfb-run -a -s "-screen 0 1920x1080x24" timeout 90 "$app" > app.log 2>&1 || true
+          grep -aiE "exception|error" app.log | head -20 || true
+          test -d "$XDG_DATA_HOME/TvSama/databases"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TvSama-linux
+          path: windows/build/linux/TvSama-*-linux-x86_64.AppImage
+          if-no-files-found: error
+
+      - name: Joindre à la release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Seulement si absente : une AppImage déjà jointe (et vérifiée) n'est pas remplacée.
+        run: |
+          tag="${{ github.event.release.tag_name }}"
+          f=$(ls windows/build/linux/TvSama-*-linux-x86_64.AppImage)
+          if gh release view "$tag" --json assets --jq '.assets[].name' | grep -qxF "$(basename "$f")"; then echo "déjà jointe : $(basename "$f")"; else gh release upload "$tag" "$f"; fi
+
+  # La même AppImage (construite sur 22.04) sur une distribution plus récente.
+  essai-recent:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TvSama-linux
+      - name: Démarrage sur Ubuntu 24.04
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xvfb
+          app=$(ls TvSama-*-linux-x86_64.AppImage); chmod +x "$app"
+          export APPIMAGE_EXTRACT_AND_RUN=1 XDG_DATA_HOME="$RUNNER_TEMP/data"
+          xvfb-run -a -s "-screen 0 1920x1080x24" timeout 90 "./$app" > app.log 2>&1 || true
+          grep -aiE "exception|error" app.log | head -20 || true
+          test -d "$XDG_DATA_HOME/TvSama/databases"
