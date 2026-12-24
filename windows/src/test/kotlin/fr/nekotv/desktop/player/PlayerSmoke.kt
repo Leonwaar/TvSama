@@ -8,7 +8,9 @@ fun main(args: Array<String>) {
     engine.setMedia(Vlc.mrl(java.io.File(args[0])), emptyList(), 0)
     engine.play(); engine.prepare()
     Thread.sleep(10_000)
-    println("[essai] position=${engine.currentPosition} durée=${engine.duration}")
+    val position = engine.currentPosition
+    println("[essai] position=$position durée=${engine.duration}")
     engine.release()
-    exitProcess(0)
+    // La lecture doit avancer : moins de 2 s lues en 10 s, c'est un échec.
+    exitProcess(if (position >= 2_000) 0 else 1)
 }
