@@ -64,7 +64,7 @@ class StremioManifestParserTest {
         assertEquals(1, sources.size)
         assertEquals("VF", sources[0].language)
         assertEquals("1080p", sources[0].quality)
-        assertEquals(true, sources[0].url.contains("tr=http://tracker.dler.org:6969/announce"))
+        assertEquals(true, sources[0].url.contains("tr=udp://tracker.opentrackr.org:1337/announce"))
     }
 
     @Test

@@ -1,0 +1,123 @@
+# TvSama sans entretien
+
+Objectif : une version installée doit encore trouver des sources fiables dans cinq ou dix ans, sans
+que personne ne touche au code. Les sites de streaming changent d'adresse, ferment, réapparaissent ;
+les annuaires disparaissent ; les certificats et les trackers vieillissent. Ce document fait l'état
+des lieux : ce qui s'adapte seul, comment, et ce qui ne peut pas l'être.
+
+Revue faite le 25 décembre 2026 (v2.0.2).
+
+## Principes
+
+- **Aucun point unique.** Chaque ressource extérieure a plusieurs origines, essayées dans l'ordre de
+  ce qui a réellement marché.
+- **Tout est vérifié avant d'être utilisé.** Une adresse proposée par un annuaire, devinée ou
+  ancienne ne remplace rien tant que le vrai catalogue du site n'a pas répondu
+  (`SourceAddressValidation`). Une extension de torrents n'est retenue que si elle renvoie de vrais
+  torrents sur un film de référence. La langue d'une source est confirmée par ses pistes réelles.
+- **Mémoire sur l'appareil.** Ce qui a été appris (adresses, annuaire, santé des sites, extensions,
+  trackers) est gardé d'un lancement à l'autre ; un redémarrage ne fait pas revenir à l'état de la
+  version.
+- **Au repos seulement.** Les vérifications tournent quand rien ne se passe (pas de lecture, pas de
+  recherche, pas de chargement), au plus toutes les trois heures, et s'arrêtent dès que
+  l'utilisateur reprend la main : le projecteur n'est jamais ralenti.
+- **Jamais de contournement.** Pas de résolution de captcha, pas d'usurpation d'en-têtes : une page
+  qui demande une validation humaine reste une validation humaine.
+
+## Ce qui s'adapte seul
+
+### Adresses des sites
+
+Ordre d'essai pour chaque site, toutes les trois heures au repos (`refreshDirectory`) :
+
+1. l'annuaire OùStreamer (son API refuse les applications depuis décembre 2026 : il est laissé au
+   repos six heures après un refus) ;
+2. la redirection du site lui-même (la plupart envoient l'ancien domaine vers le nouveau) ;
+3. **les adresses numérotées suivantes** (`fs27.lol` → `fs28.lol`, `w16.…` → `w17.…`), un nom
+   inexistant échoue en quelques millisecondes ;
+4. l'annuaire AdressesDirect ;
+5. **le wiki FMHY**, lu sur fmhy.net puis, si ce domaine disparaît, **dans sa source sur GitHub**
+   (`fmhy/edit`), miroirs « 2 » compris ;
+6. **les anciennes adresses du site** connues de l'appareil (certains sites y reviennent).
+
+Le dernier annuaire reçu est **gardé sur l'appareil** ; la liste livrée avec la version ne sert
+qu'à défaut de tout le reste. Les anciennes adresses restent routées vers la nouvelle : favoris et
+historique suivent les changements de domaine.
+
+### Santé des sites
+
+Chaque réponse et chaque échec sont notés et gardés (`ProviderReliability`) :
+
+- un site qui échoue deux fois de suite passe derrière ceux qui répondent ;
+- un site mort depuis trois jours (cinq échecs de suite) est mis en sommeil : il n'est plus
+  interrogé à chaque recherche, il est réessayé toutes les 12 heures, et se réveille dès qu'il
+  répond ou qu'une nouvelle adresse est trouvée pour lui ;
+- un échec ne compte que si un autre site a répondu dans les dix dernières minutes : une panne de
+  Wi-Fi ou un appareil resté hors ligne ne fait condamner personne ;
+- si tous les sites dorment, tous sont essayés.
+
+### Torrents
+
+- **Plusieurs extensions Stremio** (protocole public `/stream/…`) interrogées en parallèle, réponses
+  fusionnées (même torrent, une seule source) : Torrentio, Peerflix et d'autres instances
+  (`StremioAddons`).
+- Chaque extension est notée ; une instance qui ne répond plus passe derrière, puis n'est ressondée
+  qu'une fois par jour.
+- **Découverte** : la collection publique de Stremio est relue une fois par semaine ; une extension
+  inconnue, sans réglage, qui renvoie de vrais torrents sur un film de référence rejoint la liste.
+- **Trackers** renouvelés chaque semaine depuis la liste communautaire `ngosang/trackerslist`, la
+  liste livrée restant en renfort ; sans tracker, le DHT trouve encore des pairs.
+- Pistes réelles enregistrées par version de torrent : une version VF annoncée à tort est écartée,
+  et le verdict vaut pour les prochaines fois.
+
+### Certificats HTTPS
+
+- **Android** : autorités du système **plus** la liste Mozilla de décembre 2026
+  (`res/raw/extra_roots.crt`). Un projecteur dont Android n'est jamais mis à jour garde sinon un
+  magasin figé, et les sites passés à des autorités récentes (ISRG Root X2…) cesseraient de répondre.
+- **Bureau** : autorités du Java embarqué **plus** celles du système (Windows, ou la distribution
+  Linux, qui les met à jour) **plus** la liste Mozilla (`SystemTrust`). Rien n'est retiré.
+
+### Dates
+
+Aucune année écrite en dur dans les catalogues : les rangées « de l'année » suivent l'horloge de
+l'appareil.
+
+### Identification du navigateur
+
+Les requêtes utilisent l'identité du vrai moteur web de l'appareil (WebView d'Android, Chromium de
+JCEF sur le bureau), jamais une chaîne figée qui vieillirait.
+
+## Ce qui ne peut pas s'adapter seul
+
+Limites connues, par ordre de risque :
+
+1. **Structure des pages.** Chaque site a son adaptateur (lecture de ses pages et de ses lecteurs).
+   Un site qui refait entièrement son code casse son adaptateur ; seule une nouvelle version le
+   répare. L'application compense en multipliant les sources (sites, torrents, Vidrift) et en
+   écartant d'elle-même les sites cassés, mais n'écrit pas de nouvel adaptateur.
+2. **Nouveaux sites.** Un site apparu après la version n'est connu que s'il passe par les extensions
+   Stremio (découverte automatique). Les sites web, eux, demandent un adaptateur.
+3. **Moteur web du bureau.** Le Chromium de JCEF est figé avec la version ; dans plusieurs années,
+   certaines protections anti-robots pourraient refuser un navigateur trop ancien. Sur Android, la
+   WebView se met à jour avec le système (si le projecteur reçoit ses mises à jour).
+4. **Autorités de certification.** La liste livrée prolonge la vie des appareils figés jusqu'à
+   l'expiration de ces racines (2035 à 2046 pour les principales) ; au-delà, seul un système à jour
+   ou une nouvelle version suit.
+5. **Métadonnées.** TMDb (affiches, résumés) dépend d'une clé ; si elle était révoquée, les
+   catalogues des sites, Cinemeta et Wikidata assurent encore titres et identifiants, avec des fiches
+   moins riches.
+6. **Clé, annuaires, wiki.** S'ils disparaissent tous en même temps, il reste les redirections des
+   sites, les adresses numérotées suivantes et les anciennes adresses.
+
+## Vérifier
+
+- Tests : `./gradlew :app:testDebugUnitTest :streamflix:testDebugUnitTest` et `./gradlew -p windows test`
+  (`StremioAddonsTest`, `TrackerListTest`, `ProviderReliabilityTest`, `SourceDirectoryTest`,
+  `SystemTrustTest`).
+- Sur le vrai réseau (pages publiques, lecture seule) : `AutonomySmoke` (extensions, trackers, wiki
+  FMHY depuis GitHub) et `TorrentSmoke` (un film libre lu de bout en bout), dans les classes de
+  test du module `windows`.
+- Dans l'application : Réglages, puis Sources. L'état de chaque site et l'origine de chaque adresse
+  y sont affichés. Sur le bureau, le journal `logs/journal.txt` garde les échecs de sources et de
+  torrents.

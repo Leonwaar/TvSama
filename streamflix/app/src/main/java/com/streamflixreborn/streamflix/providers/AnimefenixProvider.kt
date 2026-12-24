@@ -79,9 +79,11 @@ object AnimefenixProvider : Provider {
     override suspend fun getHome(): List<Category> {
         return try {
             coroutineScope {
-                val premieres2025Deferred = async { service.getPage("$baseUrl/directorio/anime?estreno=2025") }
-                val premieres2024Deferred = async { service.getPage("$baseUrl/directorio/anime?estreno=2024") }
-                val premieres2023Deferred = async { service.getPage("$baseUrl/directorio/anime?estreno=2023") }
+                // Years from the device's clock: the rows never freeze on a past year.
+                val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                val premieres2025Deferred = async { service.getPage("$baseUrl/directorio/anime?estreno=$year") }
+                val premieres2024Deferred = async { service.getPage("$baseUrl/directorio/anime?estreno=${year - 1}") }
+                val premieres2023Deferred = async { service.getPage("$baseUrl/directorio/anime?estreno=${year - 2}") }
 
                 val categories = mutableListOf<Category>()
 
@@ -99,7 +101,7 @@ object AnimefenixProvider : Provider {
                     val premieres2024Document = premieres2024Deferred.await()
                     val premieres2024Shows = parseShows(premieres2024Document.select(".grid-animes li article"))
                     if (premieres2024Shows.isNotEmpty()) {
-                        categories.add(Category("Estrenos 2024", premieres2024Shows))
+                        categories.add(Category("Estrenos ${year - 1}", premieres2024Shows))
                     }
                 } catch (e: Exception) { /* No-op */ }
 
@@ -107,7 +109,7 @@ object AnimefenixProvider : Provider {
                     val premieres2023Document = premieres2023Deferred.await()
                     val premieres2023Shows = parseShows(premieres2023Document.select(".grid-animes li article"))
                     if (premieres2023Shows.isNotEmpty()) {
-                        categories.add(Category("Estrenos 2023", premieres2023Shows))
+                        categories.add(Category("Estrenos ${year - 2}", premieres2023Shows))
                     }
                 } catch (e: Exception) { /* No-op */ }
 

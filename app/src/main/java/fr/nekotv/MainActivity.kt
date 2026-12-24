@@ -621,6 +621,9 @@ private fun TvSamaApp() {
                 try { manager.refreshDirectory(force = false) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
+                try { manager.maintainTorrentAddons() }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { }
             }
             val watch = launch { while (sweep.isActive) { delay(2_000); if (!idle()) sweep.cancel() } }
             sweep.join(); watch.cancel()

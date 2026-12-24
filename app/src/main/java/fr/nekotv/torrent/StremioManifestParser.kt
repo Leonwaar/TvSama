@@ -10,6 +10,9 @@ import fr.nekotv.VideoSource
 import fr.nekotv.VideoSubtitle
 import fr.nekotv.TitleAliases
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -35,19 +38,13 @@ class StremioManifestParser(private val context: android.content.Context?) {
         const val DEFAULT_TORRENTIO_MANIFEST_URL =
             "https://torrentio.strem.fun/providers=yts,eztv,rarbg,1337x,thepiratebay,kickasstorrents,torrentgalaxy,magnetdl,horriblesubs,nyaasi,tokyotosho,anidex,torrent9,nekobt/manifest.json"
 
-        private val client = OkHttpClient.Builder()
+        internal val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
 
         private val gson = Gson()
 
-        /** Instances Torrentio de secours, essayées dans l'ordre si l'URL principale échoue. */
-        private val FALLBACK_BASE_URLS = listOf(
-            "https://torrentio.strem.fun",
-            "https://torrentio.eu.org",
-            "https://torrentio.stream"
-        )
 
         /** Récupère l'URL du manifeste Torrentio configurée, ou l'URL par défaut.
          * Rejette toute URL persistée contenant des filtres côté serveur
@@ -101,9 +98,6 @@ class StremioManifestParser(private val context: android.content.Context?) {
                     val titled = if (anime.tag == "Série" && contentId.startsWith("tt"))
                         cinemetaName(contentId)?.let { anime.copy(aliases = anime.aliases + it) } ?: anime else anime
                     val configuredUrl = if (prefs != null) manifestUrl(prefs) else DEFAULT_TORRENTIO_MANIFEST_URL
-                    // L'utilisateur peut coller l'URL complète du manifeste (…/manifest.json).
-                    // Le point d'entrée des streams est le préfixe sans le suffixe /manifest.json.
-                    val baseUrl = configuredUrl.substringBefore("/manifest.json").trimEnd('/')
                     val typePath = if (anime.tag == "Film") "movie" else "series"
                     val idPath = if (anime.tag == "Film") {
                         contentId
@@ -112,39 +106,38 @@ class StremioManifestParser(private val context: android.content.Context?) {
                         "$contentId:$releaseSeason:$ep"
                     }
 
-                    // Essaie l'URL configurée, puis chaque instance de secours.
-                    val urls = listOf(baseUrl) + FALLBACK_BASE_URLS
+                    // Plusieurs extensions à la fois (l'adresse choisie d'abord, puis les plus fiables) :
+                    // une instance morte ne prive plus des torrents, les réponses sont fusionnées.
+                    TrackerList.ensureLoaded(prefs)
                     val parser = StremioManifestParser(null)
-                    val manifests = urls.distinct().asSequence().mapNotNull { b ->
-                        val clean = b.trimEnd('/')
-                        val url = "$clean/stream/$typePath/$idPath.json"
+                    val ordered = StremioAddons.order(configuredUrl, StremioAddons.load(prefs))
+                    fun query(b: String): List<VideoSource>? {
+                        val url = "$b/stream/$typePath/$idPath.json"
                         crashLog("Torrentio", "Requête : $url (imdbId=${imdbId ?: "null"}, tmdbId=${tmdbId ?: "null"}, resolved=$contentId)", null)
-                        val request = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", "TvSama/1.0")
-                            .build()
-                        runCatching {
+                        val request = Request.Builder().url(url).header("User-Agent", "TvSama/1.0").build()
+                        val body = runCatching {
                             client.newCall(request).execute().use { response ->
-                                if (!response.isSuccessful) {
-                                    crashLog("Torrentio", "HTTP ${response.code} pour $url", null)
-                                    return@use ""
-                                }
-                                response.body?.string() ?: return@use ""
+                                if (!response.isSuccessful) { crashLog("Torrentio", "HTTP ${response.code} pour $url", null); null }
+                                else response.body?.string()
                             }
-                        }.getOrNull()?.takeIf(String::isNotBlank)?.let { parser.parseManifest(it, includeVo) }
-                            ?.filterNot { when (anime.tag) {
-                                "Film" -> !matchesMovieRelease(anime, it.name) || conflictsWithFilmPart(anime, it.name)
-                                "Série" -> conflictsWithSeriesTitle(titled, it.name)
-                                else -> false
-                            } }
+                        }.getOrNull()
+                        val ok = StremioAddons.answered(body)
+                        StremioAddons.record(prefs, b, ok)
+                        if (!ok) return null
+                        return parser.parseManifest(body!!, includeVo).filterNot { when (anime.tag) {
+                            "Film" -> !matchesMovieRelease(anime, it.name) || conflictsWithFilmPart(anime, it.name)
+                            "Série" -> conflictsWithSeriesTitle(titled, it.name)
+                            else -> false
+                        } }
                     }
-                    var voFallback = emptyList<VideoSource>()
-                    var sources = emptyList<VideoSource>()
-                    for (list in manifests) {
-                        if (list.any { it.language == language }) { sources = list; break }
-                        if (includeVo && voFallback.isEmpty() && list.any { it.language == "VO" }) voFallback = list
+                    val lists = mutableListOf<List<VideoSource>>()
+                    for (group in ordered.chunked(StremioAddons.QUERIED)) {
+                        val answers = coroutineScope { group.map { b -> async { query(b) } }.awaitAll() }
+                        lists += answers.filterNotNull()
+                        if (lists.isNotEmpty()) break
                     }
-                    if (sources.isEmpty()) sources = voFallback
+                    val merged = mergeAddonAnswers(lists)
+                    val sources = merged
                     crashLog("Torrentio", "${sources.size} source(s) trouvée(s) pour ${anime.title}", null)
 
                     sources.filter { it.language in if (includeVo) setOf("VF", "VOSTFR", "VO") else setOf("VF", "VOSTFR") }
@@ -292,6 +285,10 @@ class StremioManifestParser(private val context: android.content.Context?) {
          * Détermine si le manifeste contient au moins une source VF.
          * Appelé pour appliquer la règle "pas de VF = pas de torrent affiché".
          */
+        /** Réponses de plusieurs extensions : un même torrent (infoHash, version) n'apparaît qu'une fois. */
+        internal fun mergeAddonAnswers(lists: List<List<VideoSource>>): List<VideoSource> =
+            lists.flatten().distinctBy { "${TorrentStorage.infoHash(it.url)}|${it.language}|${it.fileIndex}" }
+
         fun hasVFSources(sources: List<VideoSource>): Boolean =
             sources.any { it.language == "VF" }
 
@@ -338,19 +335,7 @@ class StremioManifestParser(private val context: android.content.Context?) {
 
                     // Trackers publics standard : sans eux, le torrent ne trouve aucun pair
                     // sur les réseaux restrictifs (DHT seul ne suffit pas).
-                    val trackers = listOf(
-                        "udp://tracker.opentrackr.org:1337/announce",
-                        "udp://open.tracker.cl:1337/announce",
-                        "udp://tracker.openbittorrent.com:6969/announce",
-                        "udp://exodus.desync.com:6969/announce",
-                        "udp://tracker.torrent.eu.org:451/announce",
-                        "udp://open.demonii.com:1337/announce",
-                        "udp://tracker.dler.org:6969/announce",
-                        "udp://explodie.org:6969/announce",
-                        "udp://tracker2.dler.org:80/announce",
-                        "http://tracker.dler.org:6969/announce",
-                        "http://tracker.renfei.net:8080/announce"
-                    )
+                    val trackers = TrackerList.all()
                     val trackerParams = trackers.joinToString("&") { "tr=$it" }
                     val magnetLink = "magnet:?xt=urn:btih:$videoHash&$trackerParams"
 
@@ -421,6 +406,8 @@ class StremioManifestParser(private val context: android.content.Context?) {
         val meta = lines.drop(1).lastOrNull { it.contains("/") || it.contains("\uD83C") }.orEmpty().lowercase()
         // Torrentio appends 🇫🇷 when French is published for the release.
         val frenchFlag = meta.contains("\uD83C\uDDEB\uD83C\uDDF7")
+        // Other add-ons (Peerflix…) put the language flags on a line of their own.
+        val frenchFlagAnywhere = lines.drop(1).any { it.contains("\uD83C\uDDEB\uD83C\uDDF7") }
         val multiAudio = Regex("multi[ -]?audio").containsMatchIn(lower)
         val dualAudio = Regex("dual[ -]?audio").containsMatchIn(lower)
         val multiSubs = Regex("multi[ -]?subs?|multiple subtitles?").containsMatchIn(lower)
@@ -434,6 +421,9 @@ class StremioManifestParser(private val context: android.content.Context?) {
             frenchFlag && multiSubs && !multiAudio && !dualAudio -> "VOSTFR"
             // Several dubs, languages not published: a candidate the player must confirm.
             multiAudio && !frenchFlag && !meta.contains("\uD83C") -> MULTI_AUDIO
+            // MULTi release with a French flag but no "Multi Audio" wording: French audio likely,
+            // still to be confirmed by the real tracks at playback.
+            frenchFlagAnywhere && !frenchFlag && Regex("(?<![a-z])multi(?![a-z])").containsMatchIn(release) -> MULTI_AUDIO
             multiSubs -> "UNKNOWN"
             Regex("\\b(vo|original|english)\\b").containsMatchIn(lower) -> "VO"
             else -> "UNKNOWN"

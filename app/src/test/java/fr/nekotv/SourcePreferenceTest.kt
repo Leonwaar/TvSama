@@ -168,7 +168,11 @@ class TorrentLoopbackPolicyTest {
     /** The torrent player reads http://127.0.0.1:<port>/<file>: it was blocked by the cleartext policy. */
     @org.junit.Test fun `cleartext is allowed for the local torrent server only`() {
         val config = java.io.File("src/main/res/xml/network_security_config.xml").readText()
-        org.junit.Assert.assertTrue(config.contains("""<base-config cleartextTrafficPermitted="false" />"""))
+        org.junit.Assert.assertTrue(config.contains("""<base-config cleartextTrafficPermitted="false">"""))
+        // Trust: the system's authorities are kept, Mozilla's bundled roots only add to them.
+        org.junit.Assert.assertTrue(config.contains("""<certificates src="system" />"""))
+        org.junit.Assert.assertTrue(config.contains("""<certificates src="@raw/extra_roots" />"""))
+        org.junit.Assert.assertTrue(java.io.File("src/main/res/raw/extra_roots.crt").readText().split("BEGIN CERTIFICATE").size > 100)
         val allowed = Regex("<domain[^>]*>([^<]+)</domain>").findAll(config).map { it.groupValues[1] }.toSet()
         org.junit.Assert.assertEquals(setOf("127.0.0.1", "localhost"), allowed)
         org.junit.Assert.assertTrue(java.io.File("src/main/AndroidManifest.xml").readText()

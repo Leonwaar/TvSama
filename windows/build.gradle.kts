@@ -482,8 +482,9 @@ val windowsRuntime by tasks.registering(Exec::class) {
     outputs.dir(output)
     doFirst { output.deleteRecursively() }
     // Java pour Windows, réduit aux modules utilisés (jlink accepte les jmods d'un autre système).
+    // jdk.crypto.mscapi : le magasin d'autorités de Windows (Windows-ROOT), voir SystemTrust.
     commandLine(jdkTool("jlink"), "--module-path", windowsJdk.resolve("jmods").absolutePath,
-        "--add-modules", listOf("java.base", "java.desktop", "java.logging", "java.naming", "java.net.http", "java.prefs", "java.sql",
+        "--add-modules", listOf("java.base", "jdk.crypto.mscapi", "java.desktop", "java.logging", "java.naming", "java.net.http", "java.prefs", "java.sql",
             "java.xml", "java.management", "java.scripting", "jdk.management", "jdk.unsupported", "jdk.crypto.ec", "jdk.crypto.cryptoki",
             "jdk.charsets", "jdk.localedata", "jdk.zipfs", "jdk.accessibility", "jdk.net", "java.security.jgss", "jdk.httpserver").joinToString(","),
         "--include-locales=fr,en", "--strip-debug", "--no-header-files", "--no-man-pages", "--compress=2", "--output", output.absolutePath)

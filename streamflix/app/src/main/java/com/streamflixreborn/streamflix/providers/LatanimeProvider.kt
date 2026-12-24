@@ -58,10 +58,9 @@ object LatanimeProvider : Provider {
         return try {
             coroutineScope {
                 val homeDeferred = async { service.getPage(baseUrl) }
-                val animes2026Deferred = async { service.getPage("$baseUrl/animes?fecha=2026") }
-                val animes2025Deferred = async { service.getPage("$baseUrl/animes?fecha=2025") }
-                val animes2024Deferred = async { service.getPage("$baseUrl/animes?fecha=2024") }
-                val animes2023Deferred = async { service.getPage("$baseUrl/animes?fecha=2023") }
+                // The last four years, from the device's clock: the rows never freeze on a past year.
+                val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                val yearPages = (year downTo year - 3).map { it to async { service.getPage("$baseUrl/animes?fecha=$it") } }
 
                 val homeDocument = homeDeferred.await()
                 val bannerShows = homeDocument.select("div.carousel-item").map { element ->
@@ -98,28 +97,11 @@ object LatanimeProvider : Provider {
                     }
                 }
 
-                try {
-                    val animes2026Document = animes2026Deferred.await()
-                    categories.add(Category(name = "Animes del 2026", list = parseAnimesFromPage(animes2026Document).take(12)))
-                } catch (e: Exception) {
-                }
-
-                try {
-                    val animes2025Document = animes2025Deferred.await()
-                    categories.add(Category(name = "Animes del 2025", list = parseAnimesFromPage(animes2025Document).take(12)))
-                } catch (e: Exception) {
-                }
-
-                try {
-                    val animes2024Document = animes2024Deferred.await()
-                    categories.add(Category(name = "Animes del 2024", list = parseAnimesFromPage(animes2024Document).take(12)))
-                } catch (e: Exception) {
-                }
-
-                try {
-                    val animes2023Document = animes2023Deferred.await()
-                    categories.add(Category(name = "Animes del 2023", list = parseAnimesFromPage(animes2023Document).take(12)))
-                } catch (e: Exception) {
+                for ((pageYear, page) in yearPages) {
+                    try {
+                        categories.add(Category(name = "Animes del $pageYear", list = parseAnimesFromPage(page.await()).take(12)))
+                    } catch (e: Exception) {
+                    }
                 }
 
                 categories

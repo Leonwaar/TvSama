@@ -42,12 +42,9 @@ class TorrentSession(context: Context, private val peerLimit: Int,
         /** True while the download queue holds a native session. */
         val downloading = MutableStateFlow(false)
 
-        /** Open public trackers: a magnet that relies on the DHT alone can take a minute to find peers. */
-        internal val publicTrackers = listOf(
-            "udp://tracker.opentrackr.org:1337/announce", "udp://open.stealth.si:80/announce",
-            "udp://tracker.torrent.eu.org:451/announce", "udp://exodus.desync.com:6969/announce",
-            "udp://open.demonii.com:1337/announce", "udp://tracker.openbittorrent.com:6969/announce",
-            "udp://explodie.org:6969/announce", "udp://tracker.dler.org:6969/announce")
+        /** Open public trackers: a magnet that relies on the DHT alone can take a minute to find peers.
+         *  Renewed in the background (TrackerList): trackers close over the years. */
+        internal val publicTrackers get() = TrackerList.all()
 
         internal fun withPublicTrackers(magnet: String): String {
             if (!magnet.startsWith("magnet:?")) return magnet
@@ -107,6 +104,8 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     init {
         this.context = context
     }
+
+    init { TrackerList.ensureLoaded(context.getSharedPreferences("tvsama_settings", Context.MODE_PRIVATE)) }
 
     fun startSession() {
         if (!initialized.isLocked) return
