@@ -389,3 +389,19 @@ internal fun countdownLabel(prompt: SegmentCountdown.Prompt) = when {
 }
 
 internal const val PLAYER_SEEK_STEP_MS = 15_000L
+
+/**
+ * What follows the end of a title: the next saved copy, the next episode (autoplay), or back to the
+ * sheet, which leaves full screen. Before, a film or a last episode stayed on its last frame in full
+ * screen (on a computer, the window could not be left without a key). A live stream that stops stays.
+ */
+internal object PlaybackEnd {
+    enum class Next { COPY, EPISODE, LEAVE, STAY }
+
+    fun decide(tag: String?, autoplay: Boolean, nextCopy: Boolean, index: Int, episodes: Int): Next = when {
+        tag == "Direct" -> Next.STAY
+        nextCopy && autoplay -> Next.COPY
+        tag != "Film" && autoplay && index >= 0 && index + 1 < episodes -> Next.EPISODE
+        else -> Next.LEAVE
+    }
+}
