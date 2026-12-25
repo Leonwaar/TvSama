@@ -56,6 +56,19 @@ Chaque réponse et chaque échec sont notés et gardés (`ProviderReliability`) 
   Wi-Fi ou un appareil resté hors ligne ne fait condamner personne ;
 - si tous les sites dorment, tous sont essayés.
 
+### Lecteurs d'un site qui change de mise en page
+
+Quand l'adaptateur d'un site ne trouve plus de lecteur sur une page (thème refait, lecteurs
+déplacés), une lecture de secours (`PlayerPageScan`) relit la page du film ou de l'épisode et reprend
+chaque lien vers un hébergeur vidéo que l'app sait lire nativement (Uqload, Vidmoly, Voe…). La
+langue vient de la marque écrite à côté du lien, sinon de l'adresse ou du titre de la page
+(« …/vostfr/episode-11/ ») ; un lien entouré de deux langues est écarté, un lien sans marque n'est
+repris que si la page ne propose aucune autre version. Seule une page propre au film ou à l'épisode
+est lue, jamais une page qui réunit plusieurs épisodes. Chaque vidéo passe ensuite par l'extracteur
+natif, le filtrage VF/VOSTFR et la vérification du flux. Concerne la vingtaine de sites lus page par
+page (Coflix, WarFlix, FrenchStreaming, Purstream, Vostfree, FRAnime, Animoflix, sites WordPress…),
+pas ceux qui passent par une API (FrenchStream, Wiflix, Movix).
+
 ### Torrents
 
 - **Plusieurs extensions Stremio** (protocole public `/stream/…`) interrogées en parallèle, réponses
@@ -94,10 +107,19 @@ Limites connues, par ordre de risque :
 
 1. **Structure des pages.** Chaque site a son adaptateur (lecture de ses pages et de ses lecteurs).
    Un site qui refait entièrement son code casse son adaptateur ; seule une nouvelle version le
-   répare. L'application compense en multipliant les sources (sites, torrents, Vidrift) et en
+   répare. Les lecteurs d'une page sont relus en secours (voir plus haut), mais pas la recherche
+   ni le catalogue d'un site refait. L'application compense en multipliant les sources (sites, torrents, Vidrift) et en
    écartant d'elle-même les sites cassés, mais n'écrit pas de nouvel adaptateur.
 2. **Nouveaux sites.** Un site apparu après la version n'est connu que s'il passe par les extensions
-   Stremio (découverte automatique). Les sites web, eux, demandent un adaptateur.
+   Stremio (découverte automatique). Les sites web, eux, demandent un adaptateur. Piste étudiée en
+   décembre 2026 et écartée : les sites français récents de l'annuaire FMHY (FlixVision, Miaw,
+   Aether, Movix, Bowd…) sont des applications web (Next.js et autres) qui ont chacune leur API
+   privée, souvent derrière un anti-robot ; seuls les anciens clones (DLE, WordPress DooPlay) ont
+   un moteur commun, et ceux de l'annuaire ont déjà leur adaptateur. Un adaptateur « par moteur »
+   n'aurait rien couvert de neuf, et deviner la structure d'un site inconnu risquerait de proposer
+   une autre œuvre ou une mauvaise langue. Le recueil officiel des extensions Stremio ne contient
+   pas non plus d'extension française à liens directs. Ce qui se remplace seul : les adresses (même
+   site, nouvelle adresse), les extensions de torrents, et les lecteurs d'une page relue en secours.
 3. **Moteur web du bureau.** Le Chromium de JCEF est figé avec la version ; dans plusieurs années,
    certaines protections anti-robots pourraient refuser un navigateur trop ancien. Sur Android, la
    WebView se met à jour avec le système (si le projecteur reçoit ses mises à jour).
@@ -119,10 +141,10 @@ Limites connues, par ordre de risque :
 
 - Tests : `./gradlew :app:testDebugUnitTest :streamflix:testDebugUnitTest` et `./gradlew -p windows test`
   (`StremioAddonsTest`, `TrackerListTest`, `ProviderReliabilityTest`, `SourceDirectoryTest`,
-  `SystemTrustTest`).
+  `SystemTrustTest`, `TmdbAccessTest`, `CinemetaMetadataTest`, `PlayerPageScanTest`).
 - Sur le vrai réseau (pages publiques, lecture seule) : `AutonomySmoke` (extensions, trackers, wiki
-  FMHY depuis GitHub) et `TorrentSmoke` (un film libre lu de bout en bout), dans les classes de
-  test du module `windows`.
+  FMHY depuis GitHub), `TorrentSmoke` (un film libre lu de bout en bout) et `PageScanSmoke` (lecture
+  de secours des pages données en arguments), dans les classes de test du module `windows`.
 - Dans l'application : Réglages, puis Sources. L'état de chaque site et l'origine de chaque adresse
   y sont affichés. Sur le bureau, le journal `logs/journal.txt` garde les échecs de sources et de
   torrents.
