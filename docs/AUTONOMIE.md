@@ -104,9 +104,11 @@ Limites connues, par ordre de risque :
 4. **Autorités de certification.** La liste livrée prolonge la vie des appareils figés jusqu'à
    l'expiration de ces racines (2035 à 2046 pour les principales) ; au-delà, seul un système à jour
    ou une nouvelle version suit.
-5. **Métadonnées.** TMDb (affiches, résumés) dépend d'une clé ; si elle était révoquée, les
-   catalogues des sites, Cinemeta et Wikidata assurent encore titres et identifiants, avec des fiches
-   moins riches.
+5. **Métadonnées.** TMDb (affiches, résumés) dépend d'une clé. Une clé refusée (révoquée ou
+   expirée) est mise de côté pendant 24 heures au lieu d'être envoyée à chaque fiche ; une clé saisie
+   dans les réglages prend alors le relais (après la v2.0.2). Sans clé valable, les catalogues des
+   sites, Cinemeta et Wikidata assurent encore titres et identifiants, et les sorties cinéma passent
+   par AlloCiné, avec des fiches moins riches.
 6. **Clé, annuaires, wiki.** S'ils disparaissent tous en même temps, il reste les redirections des
    sites, les adresses numérotées suivantes et les anciennes adresses.
 

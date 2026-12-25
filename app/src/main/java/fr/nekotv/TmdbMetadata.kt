@@ -78,6 +78,7 @@ internal fun getJson(path: String, token: String): JSONObject {
         if (token.count { it == '.' } >= 2) setRequestProperty("Authorization", "Bearer $token")
     }
     return try {
+        if (connection.responseCode == HttpURLConnection.HTTP_UNAUTHORIZED) TmdbAccess.refused(token)
         check(connection.responseCode == HttpURLConnection.HTTP_OK)
         JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
     } finally {
@@ -106,8 +107,24 @@ private fun normalizedStatus(value: String): String? = when (value) {
     "Planned", "In Production", "Pilot" -> "a_venir"
     else -> "inconnu"
 }
-internal fun tmdbToken(): String = BuildConfig.TMDB_READ_TOKEN.trim().ifBlank {
-    runCatching { com.streamflixreborn.streamflix.utils.UserPreferences.tmdbApiKey.orEmpty().trim() }.getOrDefault("")
+internal fun tmdbToken(): String = TmdbAccess.usable(listOf(BuildConfig.TMDB_READ_TOKEN,
+    runCatching { com.streamflixreborn.streamflix.utils.UserPreferences.tmdbApiKey.orEmpty() }.getOrDefault("")))
+
+/**
+ * A key TMDb refuses (401: revoked or expired) is set aside for a day instead of being sent with
+ * every card and search: fiches then keep the sites' own details, the cinema rows fall back to
+ * AlloCiné, and a key typed in the settings takes over if there is one.
+ */
+internal object TmdbAccess {
+    internal const val REST_MS = 24 * 60 * 60_000L
+    private val refusedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun usable(candidates: List<String>, now: Long = System.currentTimeMillis()): String =
+        candidates.map(String::trim).filter(String::isNotBlank).distinct().firstOrNull { (refusedUntil[it] ?: 0L) <= now }.orEmpty()
+
+    fun refused(token: String, now: Long = System.currentTimeMillis()) { refusedUntil[token.trim()] = now + REST_MS }
+
+    internal fun resetForTests() = refusedUntil.clear()
 }
 
 /** Fetches movie release feeds without coupling the UI to a provider implementation. */
