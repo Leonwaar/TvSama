@@ -21,7 +21,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -31,9 +36,11 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Molette d'une souris (PC, ou Android TV avec une souris) sur une rangée horizontale : sous le
- * pointeur, la rangée défile d'abord, dans les deux sens, avec une glissade douce. Arrivée à son
- * bout dans ce sens, elle laisse la molette à la page, qui défile alors normalement.
+ * Souris (PC, ou Android TV avec une souris) sur une rangée horizontale :
+ * - la molette verticale reste à la page, qui défile sans s'arrêter sur les rangées ;
+ * - un geste horizontal (pavé tactile, molette inclinable, Maj + molette) fait défiler la rangée
+ *   avec une glissade douce ; à son bout, il est laissé à la page ;
+ * - glisser la rangée bouton enfoncé la déplace au pas de la souris, sans ouvrir la carte lâchée.
  */
 fun Modifier.horizontalWheel(state: ScrollableState, reverse: Boolean = false): Modifier = composed {
     val scope = rememberCoroutineScope()
@@ -46,10 +53,35 @@ fun Modifier.horizontalWheel(state: ScrollableState, reverse: Boolean = false): 
                 if (event.type != PointerEventType.Scroll || event.keyboardModifiers.isCtrlPressed) continue
                 val change = event.changes.firstOrNull() ?: continue
                 if (change.isConsumed) continue
-                val delta = wheelDelta(change.scrollDelta.x, change.scrollDelta.y, reverse) * step
+                val delta = wheelDelta(change.scrollDelta.x, change.scrollDelta.y, event.keyboardModifiers.isShiftPressed, reverse) * step
                 if (delta == 0f || !(if (delta > 0) state.canScrollForward else state.canScrollBackward)) continue
                 change.consume()
                 glide.add(delta, scope)
+            }
+        }
+    }.pointerInput(state, reverse) {
+        val slop = viewConfiguration.touchSlop
+        awaitPointerEventScope {
+            while (true) {
+                val press = awaitPointerEvent(PointerEventPass.Initial)
+                if (press.type != PointerEventType.Press || !press.buttons.isPrimaryPressed) continue
+                val down = press.changes.firstOrNull()?.takeIf { it.type == PointerType.Mouse } ?: continue
+                var travelled = Offset.Zero
+                var dragging = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) { if (dragging) change.consume(); break }
+                    val move = change.positionChange()
+                    if (!dragging) {
+                        travelled += move
+                        dragging = abs(travelled.x) > slop && abs(travelled.x) > abs(travelled.y)
+                        if (!dragging && abs(travelled.y) > slop) break // a vertical drag is not ours
+                        if (!dragging) continue
+                    }
+                    change.consume()
+                    state.dispatchRawDelta(if (reverse) move.x else -move.x)
+                }
             }
         }
     }
@@ -58,9 +90,16 @@ fun Modifier.horizontalWheel(state: ScrollableState, reverse: Boolean = false): 
 /** Pas d'un cran de molette : un peu plus d'une affiche sur huit. */
 internal const val WHEEL_STEP_DP = 120
 
-/** Cran de molette vers le défilement horizontal : le sens dominant, inversé pour une rangée inversée. */
-internal fun wheelDelta(x: Float, y: Float, reverse: Boolean): Float {
-    val d = if (abs(x) > abs(y)) x else y
+/**
+ * Cran de molette vers le défilement d'une rangée : seulement un geste horizontal (le sens
+ * dominant est horizontal), ou Maj + molette ; une molette verticale reste à la page (0).
+ */
+internal fun wheelDelta(x: Float, y: Float, shift: Boolean, reverse: Boolean): Float {
+    val d = when {
+        abs(x) > abs(y) -> x
+        shift -> y
+        else -> 0f
+    }
     return if (reverse) -d else d
 }
 
@@ -91,13 +130,13 @@ private class WheelGlide(private val state: ScrollableState) {
     }
 }
 
-/** horizontalScroll avec la molette verticale (voir [horizontalWheel]). */
+/** horizontalScroll avec les gestes horizontaux de la souris (voir [horizontalWheel]). */
 fun Modifier.wheelHorizontalScroll(): Modifier = composed {
     val state = rememberScrollState()
     horizontalWheel(state).horizontalScroll(state)
 }
 
-/** LazyRow qui défile aussi avec la molette verticale (voir [horizontalWheel]). */
+/** LazyRow qui défile aussi avec les gestes horizontaux de la souris (voir [horizontalWheel]). */
 @Composable
 fun WheelLazyRow(
     modifier: Modifier = Modifier,
