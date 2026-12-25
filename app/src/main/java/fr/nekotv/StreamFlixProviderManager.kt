@@ -490,6 +490,20 @@ class StreamFlixProviderManager private constructor() {
         // page (or the reverse). Always load the page with the tag the provider published.
         val primaryRef = anime.references.firstOrNull { it.provider == anime.provider && it.id == anime.id }
             ?: MediaReference(anime.provider, anime.id, anime.tag)
+        // The series' official episode list, asked at once: the first episodes shown already hold every
+        // season (and the specials), instead of seasons appearing one site after another.
+        val canonStarted = System.currentTimeMillis()
+        val canonJob = if (anime.tag != "Film" && !anime.isLiveContent()) async {
+            withTimeoutOrNull(5_000) { SeriesCanon.forSeries(StreamFlixApp.instance, anime) }
+        } else null
+        suspend fun withCanon(item: Anime): Anime {
+            val job = canonJob ?: return item
+            val canon = if (job.isCompleted) job.await()
+                else withTimeoutOrNull((3_000 - (System.currentTimeMillis() - canonStarted)).coerceAtLeast(0)) { job.await() }
+            return SeriesCanon.complete(item, canon)
+        }
+        val partialCallback = onPartial
+        val onPartial: (suspend (Anime) -> Unit)? = partialCallback?.let { callback -> val wrapped: suspend (Anime) -> Unit = { item -> callback(withCanon(item)) }; wrapped }
         val primary = if (isProviderEnabled(anime.provider)) async {
             val item = try {
                 loadProviderDetails(anime.copy(tag = primaryRef.tag, references = listOf(primaryRef)))
@@ -554,12 +568,17 @@ class StreamFlixProviderManager private constructor() {
         } }
         val combined = completedLock.withLock { completed.takeIf { it.isNotEmpty() }?.let(::combine) }
             ?: anime.copy(references = references.filter { isProviderEnabled(it.provider) })
-        if (combined.isLiveContent()) combined else coroutineScope {
+        val enriched = if (combined.isLiveContent()) combined else coroutineScope {
             // TMDb (genres, IMDb id, dates) and TVmaze (episodes) at the same time: one slow
             // service no longer leaves the other without time.
             val tmdb = async { withTimeoutOrNull(3_500) { enrichWithTmdb(combined) } }
             val series = withTimeoutOrNull(3_000) { enrichSeries(combined) } ?: combined
             tmdb.await()?.let { mergeEnrichments(combined, series, it) } ?: series
+        }
+        if (canonJob == null) enriched else {
+            // A card without IMDb id may only get one from TMDb: the list is then found by that id.
+            val canon = canonJob.await() ?: withTimeoutOrNull(4_000) { SeriesCanon.forSeries(StreamFlixApp.instance, enriched) }
+            SeriesCanon.complete(enriched, canon)
         }
     }
 
@@ -1124,7 +1143,11 @@ class StreamFlixProviderManager private constructor() {
             (anime.references + MediaReference(anime.provider, anime.id, anime.tag)).any { it.provider.contains("anime", true) })
         val aniListLookup = if (!limitedToReferences && animation && isProviderEnabled("Vidrift") && language in listOf("VF", "VOSTFR"))
             async { findAniListTitle(anime) } else null
-        val known = anime.references.ifEmpty { listOf(MediaReference(anime.provider, anime.id, anime.tag)) }
+        // A special from the official list: sites number their specials their own way, so their
+        // series pages never serve it by number (it could be another special). Torrents use the
+        // list's numbering; the film the sites publish it as serves it too.
+        val canonSpecial = anime.tag == "Série" && selected.seasonNumber == 0 && SeriesCanon.parts(selected.id) != null
+        val known = if (canonSpecial) emptyList() else anime.references.ifEmpty { listOf(MediaReference(anime.provider, anime.id, anime.tag)) }
         // Old favourites and provider-specific cards also need newly added language sources.
         val partialLock = Mutex()
         val callbackLock = Mutex()
@@ -1178,8 +1201,16 @@ class StreamFlixProviderManager private constructor() {
                 }
             }.also { publish(it) }
         } else null
+        // An episode a site also publishes as a film (a special, or an episode shown in cinemas).
+        val specialFilm = if (anime.tag == "Série") (SeriesCanon.parts(selected.id)?.first ?: CatalogIdentity.imdbId(anime.imdbId))?.let { imdb ->
+            SeriesSpecials.film(StreamFlixApp.instance, imdb, selected.seasonNumber, selected.number) } else null
+        val specialJob = specialFilm?.let { film -> async {
+            safeAttempt(emptyList<VideoSource>()) {
+                resolveSources(film, null, language, refresh, onPartial = { found -> publish(found) })
+            }.also { publish(it) }
+        } }
         val extraRefs = async {
-        if (limitedToReferences) return@async emptyList<MediaReference>()
+        if (limitedToReferences || canonSpecial) return@async emptyList<MediaReference>()
         val enrichedAnime = metadataJob.await()
         val discovered = if (animation && language in listOf("VF", "VOSTFR") &&
             known.none { it.provider == "Animes-Sama" } && isProviderEnabled("Animes-Sama")) {
@@ -1342,6 +1373,7 @@ class StreamFlixProviderManager private constructor() {
         }
         vidJob?.await()
         torrentJob?.await()
+        specialJob?.await()
         // ------------------------------------------------
 
         // Never relabel an unconfirmed reader: a VO page hidden behind a VF label is exactly
@@ -1515,14 +1547,7 @@ class StreamFlixProviderManager private constructor() {
     private fun releaseDate(date: Calendar?) = date?.takeUnless { it.get(Calendar.MONTH) == Calendar.JANUARY && it.get(Calendar.DAY_OF_MONTH) == 1 }?.let {
         java.time.LocalDate.of(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)).toString()
     }
-    private fun tmdbId(provider: String, id: String): Int? = when (provider) {
-        "WarFlix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
-        // Movix is backed by TMDb and publishes the TMDb id directly.
-        "Movix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
-        // StreamFlix's film ids are TMDb ids: …/movie/27205.
-        "StreamFlix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
-        else -> null
-    }
+    private fun tmdbId(provider: String, id: String): Int? = providerTmdbId(provider, id)
     private fun movie(m: Movie, provider: String) = Anime(m.title, "Film", listOf(Episode("Film", m.overview.orEmpty(), emptyList(), m.id, 1, 1, artwork(m.poster, provider))),
         m.id, artwork(m.poster, provider), TvSamaAnimeProvider.cleanSynopsis(m.overview), m.released?.get(Calendar.YEAR), m.genres.map { it.name },
         provider, artwork(m.banner, provider), listOf(MediaReference(provider, m.id, "Film")), m.imdbId,
@@ -1687,4 +1712,17 @@ internal object CoherentSources {
         val lang = language.lowercase()
         return lang == "fr" || lang.startsWith("fr-") || lang == "multi" || name in ORIGINAL_VERSION
     }
+}
+
+/** The TMDb id a provider publishes as its own id, for the providers keyed by TMDb. */
+internal fun providerTmdbId(provider: String, id: String): Int? = when (provider) {
+    "WarFlix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
+    // Movix is backed by TMDb and publishes the TMDb id directly.
+    "Movix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
+    // StreamFlix's film ids are TMDb ids: …/movie/27205.
+    "StreamFlix" -> id.trimEnd('/').substringAfterLast('/').toIntOrNull()
+    // Frembed is keyed by TMDb id too: without it two homonymous series (Doctor Who 2005 and
+    // 2024) looked like one, and the 2005 series lost its Frembed sources to the wrong card.
+    "Frembed" -> id.toIntOrNull()
+    else -> null
 }

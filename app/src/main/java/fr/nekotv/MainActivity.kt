@@ -1188,11 +1188,19 @@ private fun TvSamaApp() {
         if (catalogKey == key && loadedCatalogKey == key && loadedGeneration == generation && catalog.isNotEmpty()) return@LaunchedEffect
         pageJob?.cancel(); loadingMore = false
         val rankedSearch = trimmedQuery.isNotEmpty()
-        val cached = if (rankedSearch) recentCatalogues[key]?.filter { isCatalogueMatch(it, trimmedQuery) } else null
+        // Homonymous series told apart, cards that cannot say which one they are left out, and the
+        // specials put back into their series (see SeriesEditions, SeriesSpecials).
+        fun tidySearch(cards: List<Anime>): List<Anime> {
+            if (!rankedSearch) return cards
+            val (kept, links) = SeriesSpecials.fold(SeriesEditions.tidy(cards), SeriesCanon::cachedFor)
+            SeriesSpecials.remember(context, links)
+            return kept
+        }
+        val cached = if (rankedSearch) recentCatalogues[key]?.filter { isCatalogueMatch(it, trimmedQuery) }?.let(::tidySearch) else null
         // shortcut: saved cards are keyed by query only; cache filtered categories when their key is persisted.
         if (!cached.isNullOrEmpty()) { catalog = cached; catalogKey = key }
         else if (rankedSearch && page == Page.SEARCH && category == "Tous") {
-            val saved = playableCards(library.cachedSearchMatches(trimmedQuery)).filter { isCatalogueMatch(it, trimmedQuery) }
+            val saved = tidySearch(playableCards(library.cachedSearchMatches(trimmedQuery)).filter { isCatalogueMatch(it, trimmedQuery) })
             if (saved.isNotEmpty()) { catalog = saved; catalogKey = key }
         }
         if (rankedSearch && page == Page.SEARCH) {
@@ -1212,6 +1220,17 @@ private fun TvSamaApp() {
         }
         catalogKey = key
         var latestPartial = emptyList<Anime>()
+        // The official lists of the series named like the query, asked while the sites search: the
+        // first results shown can already put each special into its series.
+        val searchStarted = System.currentTimeMillis()
+        val canonPrefetch = if (rankedSearch && page == Page.SEARCH)
+            launch(kotlinx.coroutines.Dispatchers.IO) { SeriesCanon.prefetch(context, trimmedQuery) } else null
+        suspend fun shownCards(cards: List<Anime>): List<Anime> {
+            canonPrefetch?.takeIf { it.isActive }?.let { job ->
+                withTimeoutOrNull((2_500 - (System.currentTimeMillis() - searchStarted)).coerceAtLeast(0)) { job.join() }
+            }
+            return tidySearch(cards)
+        }
         try {
             val result = withTimeoutOrNull(if (rankedSearch) 20_000L else 10_000L) {
                 manager.searchAllProviders(query, category, onPartial = { partial ->
@@ -1219,7 +1238,7 @@ private fun TvSamaApp() {
                     // searchAllProviders already merges and ranks each partial catalogue. The gate and
                     // the ranking run off the main thread (they compare every card with the query).
                     val mergedPartial = if (rankedSearch) withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        Recommendations.rankSearchResults(partial.filter { isCatalogueMatch(it, trimmedQuery) }, trimmedQuery)
+                        Recommendations.rankSearchResults(shownCards(partial.filter { isCatalogueMatch(it, trimmedQuery) }), trimmedQuery)
                     } else partial
                     if (mergedPartial.isNotEmpty() && catalogKey == key) {
                         latestPartial = mergedPartial
@@ -1230,7 +1249,7 @@ private fun TvSamaApp() {
 
             val finalRanked = withContext(kotlinx.coroutines.Dispatchers.Default) {
                 val finalRelevant = if (rankedSearch) result.filter { isCatalogueMatch(it, trimmedQuery) } else result
-                val merged = CatalogIdentity.merge(finalRelevant)
+                val merged = if (rankedSearch) shownCards(CatalogIdentity.merge(finalRelevant)) else CatalogIdentity.merge(finalRelevant)
                 if (rankedSearch) Recommendations.rankSearchResults(merged, trimmedQuery)
                 else rankCatalogue(merged, query)
             }
@@ -1642,6 +1661,7 @@ private fun TvSamaApp() {
                             val homeFeed = page == Page.HOME && query.isBlank()
                             val allCards = remember(displayedCards) { displayedCards.distinctBy(::cardKey) }
                             val uniqueCards = remember(allCards, homeFeed, discoveryLimit) { if (homeFeed) allCards.take(discoveryLimit) else allCards }
+                            val homonyms = remember(uniqueCards, page) { if (page == Page.SEARCH) SeriesEditions.homonyms(uniqueCards) else emptySet() }
                             // Years of the series about to be shown, looked up quietly in the background.
                             LaunchedEffect(uniqueCards.size, page) {
                                 val missing = uniqueCards.filter { SeriesYears.needs(it) && CatalogIdentity.title(it.title) !in seriesYears }.map { it.title }.take(48)
@@ -1720,7 +1740,8 @@ private fun TvSamaApp() {
                                     // One copy per card and year, not one per frame (a new object defeats skipping).
                                     val year = if (SeriesYears.needs(anime)) seriesYears[CatalogIdentity.title(anime.title)] else null
                                     val card = remember(anime, year) { if (year != null) withYear(anime) else anime }
-                                    PosterCard(card, cardModifier(anime), query = if (page == Page.SEARCH) query else "") {
+                                    PosterCard(card, cardModifier(anime), query = if (page == Page.SEARCH) query else "",
+                                        homonym = SeriesCanon.name(anime.title) in homonyms) {
                                         keyboard?.hide(); focusManager.clearFocus()
                                         if (page == Page.SEARCH && SearchHistoryPolicy.isRecordable(query)) {
                                             val recordedQuery = query.ifBlank { anime.displayTitle(language) }
@@ -2284,8 +2305,11 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
     }
     val context = LocalContext.current
     // When each season came out, from TMDb (one request per series, kept a week).
-    val seasonDates by produceState(emptyMap<Int, String>(), anime.tmdbId, anime.id) {
-        if (anime.tag == "Série") TitleFacts.tmdbId(context, anime)?.let { value = SeasonDates.of(context, it) }
+    val seasonDates by produceState(emptyMap<Int, String>(), anime.tmdbId, anime.id, anime.imdbId) {
+        if (anime.tag != "Série") return@produceState
+        // The official list (Cinemeta) first: it is the numbering of the episodes shown, and needs no key.
+        SeriesCanon.cachedFor(anime)?.seasonDates?.takeIf { it.isNotEmpty() }?.let { value = it }
+        TitleFacts.tmdbId(context, anime)?.let { id -> SeasonDates.of(context, id).takeIf { it.isNotEmpty() }?.let { value = it + value } }
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Épisodes", style = MaterialTheme.typography.titleLarge)

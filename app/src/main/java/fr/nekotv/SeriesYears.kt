@@ -29,10 +29,12 @@ internal object SeriesYears {
     fun yearIn(search: JSONObject, title: String): Int? {
         val wanted = CatalogIdentity.title(title)
         val results = search.optJSONArray("results") ?: return null
+        // Several dated series with this exact name (Doctor Who 1963, 2005, 2024): the card cannot be
+        // told apart by its name, so it gets no year rather than the most popular homonym's.
         return (0 until results.length()).mapNotNull { results.optJSONObject(it) }
             .filter { item -> listOf("name", "original_name").any { CatalogIdentity.title(item.optString(it)) == wanted } }
-            .maxByOrNull { it.optDouble("popularity", 0.0) }
-            ?.optString("first_air_date")?.take(4)?.toIntOrNull()?.takeIf { it in 1930..2100 }
+            .mapNotNull { it.optString("first_air_date").take(4).toIntOrNull()?.takeIf { year -> year in 1930..2100 } }
+            .distinct().singleOrNull()
     }
 
     /** Looks up the missing years (two at a time) and reports each one found. */

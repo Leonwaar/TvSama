@@ -2,6 +2,7 @@ package fr.nekotv.torrent
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class StremioManifestParserTest {
@@ -235,5 +236,16 @@ class CinemetaUndatedTitleTest {
         assertEquals("tt11163352", StremioManifestParser.singleSameYear(
             fr.nekotv.Anime("Saiki Kusuo no Ψ-nan: Shidou-hen", "Série", emptyList(), "x"), reawakened))
         assertEquals(null, StremioManifestParser.singleSameYear(fr.nekotv.Anime("Saiki", "Série", emptyList(), "x"), reawakened))
+    }
+
+    @Test fun aReleaseOfAnotherSeriesOfTheSameNameIsRejected() {
+        val other = { release: String -> StremioManifestParser.conflictsWithSeriesEdition(release, 2005, 2005, "Doctor Who") }
+        assertTrue("la série 2024 rangée sous celle de 2005", other("Doctor Who S01E01 (2024) Space Babies (1080p soft English subtitles)\n👤 12"))
+        assertTrue("la série classique de 1963", other("Doctor Who Season 1 [ DVDRip Where Available ]\nDoctor Who 1963 - 01x01 - 100,000 BC 2 - The Cave of Skulls.avi"))
+        assertFalse(other("Doctor.Who.2005.S01.Multi.1080p.BluRay.DTS.H.264-IMPERIUM\nDoctor.Who.2005.S01E01.Multi.1080p.BluRay.mkv"))
+        assertFalse(other("Doctor Who Saison 1 FRENCH HDTV\nDr Who S01E01 Rose.avi"))
+        assertFalse("une intégrale compte par sa première année", other("Doctor Who (2005) Seasons 1-13 2005-2022 1080p"))
+        assertFalse("sans année de série connue, rien n'est écarté", StremioManifestParser.conflictsWithSeriesEdition("Doctor Who (1963) S01", null, null, "Doctor Who"))
+        assertFalse("une année du titre lui-même", StremioManifestParser.conflictsWithSeriesEdition("1923 S01E01 1080p", 2022, 2022, "1923"))
     }
 }
