@@ -64,14 +64,27 @@ jobs:
       # Lecture d'une vidéo H.264 par le lecteur de TvSama, avec le Java et le VLC de l'exe.
       - name: Lecture sous Windows
         shell: pwsh
+        # Un lecteur bloqué ne doit pas geler le build pendant des heures.
+        timeout-minutes: 10
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress; $env:Path += ";C:\ProgramData\chocolatey\bin" }
           $video = Join-Path $env:RUNNER_TEMP 'essai.mp4'
-          ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac $video
+          ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac $video
+          Write-Output "[essai] vidéo prête : $((Get-Item $video).Length) octets"
           $image = 'windows\build\windows\image\TvSama'
           $cp = (@('windows\build\classes\kotlin\test') + (Get-ChildItem "$image\app\*.jar" | ForEach-Object FullName)) -join ';'
-          & "$image\runtime\bin\java.exe" "-Dtvsama.vlc=$image\vlc" "-Dtvsama.debugPlayer=2" "-Djava.awt.headless=true" -cp $cp fr.nekotv.desktop.player.PlayerSmokeKt $video *> player.log
-          $code = $LASTEXITCODE
+          # Lancé à part, avec un délai : un lecteur bloqué montre son journal au lieu de geler l'étape.
+          $p = Start-Process -FilePath "$image\runtime\bin\java.exe" -PassThru -NoNewWindow -RedirectStandardOutput player.log -RedirectStandardError player.err `
+            -ArgumentList "-Dtvsama.vlc=$image\vlc", "-Dtvsama.debugPlayer=2", "-Djava.awt.headless=true", "-cp", "`"$cp`"", "fr.nekotv.desktop.player.PlayerSmokeKt", "`"$video`""
+          $null = $p.Handle # sans lui, ExitCode reste vide une fois le processus fini
+          if (-not $p.WaitForExit(180000)) {
+            Write-Output "[essai] lecteur bloqué après 3 min"
+            $p.Kill(); Start-Sleep 2
+            Get-Content player.log -Tail 60; Get-Content player.err -Tail 60
+            exit 1
+          }
+          Get-Content player.err | Add-Content player.log
+          $code = $p.ExitCode
           Select-String -Path player.log -Pattern 'hw decoder|for hardware decoding|CreateVideoService|GetDecoderDeviceGuids' | Select-Object -First 12 | ForEach-Object Line
           Select-String -Path player.log -Pattern 'essai\]' | ForEach-Object Line
           if ($code -ne 0) { Get-Content player.log -Tail 60 }
