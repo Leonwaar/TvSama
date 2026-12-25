@@ -50,6 +50,16 @@ abstract class TvSamaAnimeProvider(
         Jsoup.parse(body, address)
     }
 
+    /**
+     * Generic reading of a player page when this adapter no longer recognises it: the page's links to
+     * video hosts read natively. Only a page of its own (no "#episode=" fragment) is read, so the
+     * players of another episode can never be mixed in.
+     */
+    open suspend fun scanServers(pageUrl: String): List<Video.Server> {
+        if (!pageUrl.startsWith("http") || '#' in pageUrl) return emptyList()
+        return PlayerPageScan.servers(document(pageUrl))
+    }
+
     protected fun query(value: String) = URLEncoder.encode(value, "UTF-8")
     protected fun absolute(value: String, from: String = baseUrl): String = URI(from).resolve(value).toString()
     override suspend fun getHome() = listOf(Category(name, getTvShows(1)))

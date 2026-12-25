@@ -1035,7 +1035,23 @@ class StreamFlixProviderManager private constructor() {
     private suspend fun serversFor(provider: Provider, media: Anime, episode: Episode, type: Video.Type, refresh: Boolean = false): List<Video.Server> {
         val key = "${provider.name}|${canonicalCacheKey(media)}|${episode.id}"
         if (!refresh) serverCache[key]?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.let { return it.second }
-        return provider.getServers(if (media.tag == "Film") media.id else episode.id, type).also { servers ->
+        // The film's page, or the episode's own page: a show page could hold another episode's players.
+        val page = if (media.tag == "Film") media.id else episode.id.takeIf { it != media.id }
+        val generic = provider is TvSamaAnimeProvider && page != null
+        suspend fun scanned(): List<Video.Server> = if (!generic) emptyList() else try {
+            (provider as TvSamaAnimeProvider).scanServers(page!!).also {
+                if (it.isNotEmpty()) Log.d("TvSama", "Src ${provider.name}: lecture de secours, ${it.size} lecteurs reconnus")
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        val published = try {
+            provider.getServers(if (media.tag == "Film") media.id else episode.id, type)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            // A layout the adapter no longer reads: its players may still be on the page. A network
+            // failure or a security check is not a layout change and stays reported as it is.
+            if (!generic || e is java.io.IOException || e.message.orEmpty().contains("validation", true)) throw e
+            scanned().ifEmpty { throw e }
+        }
+        return published.ifEmpty { scanned() }.also { servers ->
             if (servers.isNotEmpty()) {
                 evict(serverCache, 64)
                 serverCache[key] = System.currentTimeMillis() to servers
