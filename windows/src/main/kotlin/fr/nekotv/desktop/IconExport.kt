@@ -17,15 +17,28 @@ object IconExport {
         IconExport::class.java.getResourceAsStream("/$path")!!.use { ImageIO.read(it) }
     }
 
+    /** Fond de l'icône : le noir du lanceur Android (tvsama_icon_background). */
+    private val background = java.awt.Color(0x08, 0x0A, 0x0B)
+
+    /**
+     * La sorcière sur un carré noir aux coins arrondis, comme les icônes de Windows 11 : sur fond
+     * transparent, sa silhouette blanche disparaissait sur une barre des tâches claire.
+     */
     fun image(size: Int): BufferedImage = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB).apply {
         createGraphics().apply {
             setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
             setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-            // Recadrage centré au carré, sans déformer l'image d'origine.
+            setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            color = background
+            val radius = maxOf(2.0, size * .4)
+            fill(java.awt.geom.RoundRectangle2D.Double(0.0, 0.0, size.toDouble(), size.toDouble(), radius, radius))
+            // Recadrage centré au carré, sans déformer l'image d'origine, avec une marge : le balai
+            // touche le bord de l'image et serait coupé par les coins arrondis.
             val image = original
             val side = minOf(image.width, image.height)
             val x = (image.width - side) / 2; val y = (image.height - side) / 2
-            drawImage(image, 0, 0, size, size, x, y, x + side, y + side, null)
+            val margin = Math.round(size * .07f).coerceAtLeast(1).takeIf { size >= 24 } ?: 0
+            drawImage(image, margin, margin, size - margin, size - margin, x, y, x + side, y + side, null)
             dispose()
         }
     }
