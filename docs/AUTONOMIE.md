@@ -106,9 +106,12 @@ Limites connues, par ordre de risque :
    ou une nouvelle version suit.
 5. **Métadonnées.** TMDb (affiches, résumés) dépend d'une clé. Une clé refusée (révoquée ou
    expirée) est mise de côté pendant 24 heures au lieu d'être envoyée à chaque fiche ; une clé saisie
-   dans les réglages prend alors le relais (après la v2.0.2). Sans clé valable, les catalogues des
-   sites, Cinemeta et Wikidata assurent encore titres et identifiants, et les sorties cinéma passent
-   par AlloCiné, avec des fiches moins riches.
+   dans les réglages prend alors le relais (après la v2.0.2). Sans clé valable, ou si TMDb ne répond
+   pas, Cinemeta (catalogue public de Stremio, sans clé) complète la fiche : affiche, fond, année,
+   genres, note IMDb, identifiants, et classe la recherche. Le résumé français du site reste
+   prioritaire ; un titre n'est repris que s'il correspond sans ambiguïté (même nom, même année).
+   Les sorties cinéma passent alors par AlloCiné. Les rangées « Pour toi » et « Similaires »,
+   propres à TMDb, restent vides tant qu'aucune clé n'est valable.
 6. **Clé, annuaires, wiki.** S'ils disparaissent tous en même temps, il reste les redirections des
    sites, les adresses numérotées suivantes et les anciennes adresses.
 
