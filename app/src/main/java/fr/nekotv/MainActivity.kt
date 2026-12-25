@@ -1474,11 +1474,13 @@ private fun TvSamaApp() {
                         }
                     },
                     onEnded = {
-                        if (offlineJob != null && autoplay) offlineNext?.invoke()
                         val entries = selected?.episodes.orEmpty().distinctBy { it.seasonNumber to it.number }
                         val index = entries.indexOfFirst { it.number == episode?.number && it.seasonNumber == episode?.seasonNumber }
-                        if (playingAnime?.tag !in listOf("Film", "Direct") && autoplay && index >= 0 && index + 1 < entries.size) {
-                            resolve(true, target = entries[index + 1])
+                        when (PlaybackEnd.decide(playingAnime?.tag, autoplay, offlineJob != null && offlineNext != null, index, entries.size)) {
+                            PlaybackEnd.Next.COPY -> offlineNext?.invoke()
+                            PlaybackEnd.Next.EPISODE -> resolve(true, target = entries[index + 1])
+                            PlaybackEnd.Next.LEAVE -> leavePlayer()
+                            PlaybackEnd.Next.STAY -> Unit
                         }
                     })
                 }

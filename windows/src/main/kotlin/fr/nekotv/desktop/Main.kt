@@ -88,6 +88,10 @@ fun main(args: Array<String>) {
         val title by DesktopRuntime.title
         var userFullscreen by remember { mutableStateOf(false) }
         var placementBeforePip by remember { mutableStateOf<WindowPlacement?>(null) }
+        // Leaving the player (its end, Back, its button) leaves its full screen and gives back the
+        // window as it was before playing: F11 pressed during playback does not outlive it.
+        var userFullscreenBefore by remember { mutableStateOf(false) }
+        LaunchedEffect(fullscreen) { if (fullscreen) userFullscreenBefore = userFullscreen else userFullscreen = userFullscreenBefore }
         LaunchedEffect(fullscreen, userFullscreen, pip) {
             if (pip) return@LaunchedEffect
             state.placement = if (fullscreen || userFullscreen) WindowPlacement.Fullscreen else WindowPlacement.Maximized
