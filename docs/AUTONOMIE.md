@@ -96,6 +96,17 @@ pas ceux qui passent par une API (FrenchStream, Wiflix, Movix).
 Aucune année écrite en dur dans les catalogues : les rangées « de l'année » suivent l'horloge de
 l'appareil.
 
+### Séries homonymes et épisodes spéciaux
+
+Les sites ne disent pas toujours de quelle série ils parlent (« Doctor Who » de 1963, 2005 ou 2024),
+et publient souvent les épisodes spéciaux comme des films. La liste officielle des épisodes
+(Cinemeta, sans clé, gardée 7 jours et relue hors ligne) fixe chaque saison, son année et ses
+spéciaux dès l'ouverture de la fiche. Un film « <série> : <épisode> » de la même année y est rangé
+et lui prête ses sources. Une fiche sans année ni identifiant disparaît devant ses homonymes datés,
+et un torrent daté hors de la diffusion de la série est écarté. Aucun nom de série n'est écrit
+dans le code : la règle vaut pour toutes. Si Cinemeta disparaît, la fiche revient aux seules
+saisons publiées par les sites.
+
 ### Identification du navigateur
 
 Les requêtes utilisent l'identité du vrai moteur web de l'appareil (WebView d'Android, Chromium de
@@ -141,10 +152,11 @@ Limites connues, par ordre de risque :
 
 - Tests : `./gradlew :app:testDebugUnitTest :streamflix:testDebugUnitTest` et `./gradlew -p windows test`
   (`StremioAddonsTest`, `TrackerListTest`, `ProviderReliabilityTest`, `SourceDirectoryTest`,
-  `SystemTrustTest`, `TmdbAccessTest`, `CinemetaMetadataTest`, `PlayerPageScanTest`).
+  `SystemTrustTest`, `TmdbAccessTest`, `CinemetaMetadataTest`, `PlayerPageScanTest`, `SeriesCanonTest`).
 - Sur le vrai réseau (pages publiques, lecture seule) : `AutonomySmoke` (extensions, trackers, wiki
   FMHY depuis GitHub), `TorrentSmoke` (un film libre lu de bout en bout) et `PageScanSmoke` (lecture
-  de secours des pages données en arguments), dans les classes de test du module `windows`.
+  de secours des pages données en arguments) et `SearchSmoke` (une recherche, une fiche et les
+  sources d'un épisode), dans les classes de test du module `windows`.
 - Dans l'application : Réglages, puis Sources. L'état de chaque site et l'origine de chaque adresse
   y sont affichés. Sur le bureau, le journal `logs/journal.txt` garde les échecs de sources et de
   torrents.

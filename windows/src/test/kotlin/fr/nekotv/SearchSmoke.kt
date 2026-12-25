@@ -6,8 +6,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.system.exitProcess
 
 /**
- * La vraie recherche de l'app, puis la fiche d'un résultat : args = requête [numéro du résultat à ouvrir].
- * Affiche les cartes (titre, type, année, sites), puis les saisons et le nombre d'épisodes de la fiche.
+ * La vraie recherche de l'app sur le vrai réseau (lecture seule), puis la fiche d'un résultat et les
+ * sources d'un épisode : args = requête [numéro du résultat à ouvrir] [saison:épisode].
+ * Affiche les spéciaux rangés dans leur série, les cartes (titre, type, période, sites), les saisons
+ * de la fiche dès chaque réponse partielle, puis les sources VF et VOSTFR de l'épisode.
  */
 fun main(args: Array<String>): Unit = runBlocking {
     fr.nekotv.desktop.SystemTrust.install()
@@ -24,12 +26,10 @@ fun main(args: Array<String>): Unit = runBlocking {
     val homonyms = SeriesEditions.homonyms(cards)
     cards.forEachIndexed { i, c ->
         val title = if (SeriesCanon.name(c.title) in homonyms) "${c.title} (${c.year})" else c.title
-        if (c.tag == "Film") println("[titres $i] aliases=${c.aliases.take(6)} loc=${c.localizedTitles} orig=${c.originalLanguage}")
         println("[carte $i] $title | ${c.tag} | ${SeriesEditions.period(c)} | ${c.firstAired} | tmdb=${c.tmdbId} | ${c.references.joinToString { "${it.provider}:${it.id.takeLast(40)}" }.take(300)}")
     }
     args.getOrNull(1)?.toIntOrNull()?.let { index ->
         val card = cards.getOrNull(index) ?: return@let
-        println("[canon] cachedFor=${SeriesCanon.cachedFor(card)?.imdb} forSeries=${SeriesCanon.forSeries(context, card)?.imdb} year=${CatalogIdentity.effectiveYear(card)} title=${card.title}")
         var partials = 0
         val details = withTimeoutOrNull(90_000) {
             manager.loadDetails(card) { partial ->
@@ -46,12 +46,8 @@ fun main(args: Array<String>): Unit = runBlocking {
             val (season, number) = wanted.split(':').map(String::toInt)
             val episode = details.episodes.first { it.seasonNumber == season && it.number == number }
             println("[épisode] ${episode.title} id=${episode.id}")
-            val film = SeriesSpecials.film(context, "tt0436992", season, number)
-            println("[film lié] ${film?.title} refs=${film?.references}")
-            if (film != null) {
-                val direct = withTimeoutOrNull(120_000) { manager.resolveSources(film, null, "VF") }.orEmpty()
-                println("[film direct VF] ${direct.size} : ${direct.take(5).joinToString { "${it.provider}/${it.name.take(30)}" }}")
-            }
+            val imdb = SeriesCanon.parts(episode.id)?.first ?: details.imdbId
+            imdb?.let { SeriesSpecials.film(context, it, season, number) }?.let { println("[film lié] ${it.title} refs=${it.references}") }
             for (language in listOf("VF", "VOSTFR")) {
                 val sources = withTimeoutOrNull(120_000) { manager.resolveSources(details, episode, language) }.orEmpty()
                 println("[sources $language] ${sources.size} : ${sources.take(8).joinToString { "${it.provider}/${it.name.take(40)}" }}")
