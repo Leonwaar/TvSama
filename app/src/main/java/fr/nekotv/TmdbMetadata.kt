@@ -13,7 +13,9 @@ import java.time.LocalDate
 /** Optional TMDB enrichment. Missing or invalid credentials leave provider data unchanged. */
 suspend fun enrichWithTmdb(anime: Anime): Anime = withContext(Dispatchers.IO) {
     val token = tmdbToken()
-    if (token.isBlank() || anime.title.isBlank()) return@withContext anime
+    if (anime.title.isBlank()) return@withContext anime
+    // No usable TMDb key (revoked, expired, never set): Cinemeta fills the card instead.
+    if (token.isBlank()) return@withContext CinemetaMetadata.enrich(anime)
     try {
         val kind = if (anime.tag == "Film") "movie" else "tv"
         val search = getJson("/3/search/$kind?query=${Uri.encode(anime.title)}&language=fr-FR&include_adult=false", token)
@@ -66,7 +68,8 @@ suspend fun enrichWithTmdb(anime: Anime): Anime = withContext(Dispatchers.IO) {
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        anime
+        // TMDb down or refusing: the same details from Cinemeta rather than a bare card.
+        CinemetaMetadata.enrich(anime)
     }
 }
 
@@ -160,7 +163,7 @@ internal suspend fun tmdbReleaseRows(region: String = "FR", language: String = "
 
 internal suspend fun cataloguePopularity(query: String): Map<String, Double> = withContext(Dispatchers.IO) {
     val token = tmdbToken()
-    if (token.isBlank()) return@withContext emptyMap()
+    if (token.isBlank()) return@withContext CinemetaMetadata.popularity(query)
     try {
         val paths = if (query.isNotBlank()) listOf("/3/search/multi?query=${Uri.encode(query)}&language=fr-FR&include_adult=false")
             else listOf("/3/trending/all/week?language=fr-FR")
@@ -177,7 +180,7 @@ internal suspend fun cataloguePopularity(query: String): Map<String, Double> = w
         }
         scores
     } catch (e: CancellationException) { throw e }
-    catch (_: Exception) { emptyMap() }
+    catch (_: Exception) { CinemetaMetadata.popularity(query) }
 }
 
 internal fun rankCatalogue(items: List<Anime>, query: String, popularity: Map<String, Double> = emptyMap()): List<Anime> {
