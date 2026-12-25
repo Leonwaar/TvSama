@@ -19,6 +19,15 @@ class SeriesYearsTest {
         assertNull(SeriesYears.yearIn(JSONObject("""{"results":[{"name":"X","first_air_date":""}]}"""), "X"))
     }
 
+    @Test fun severalDatedSeriesOfTheSameNameLendNoYear() {
+        val search = JSONObject("""{"results":[
+            {"name":"Doctor Who","first_air_date":"2005-03-26","popularity":106},
+            {"name":"Doctor Who","first_air_date":"1963-11-23","popularity":97},
+            {"name":"Doctor Who","first_air_date":"2024-05-11","popularity":18},
+            {"name":"Doctor Who","first_air_date":"","popularity":0.1}]}""")
+        assertNull(SeriesYears.yearIn(search, "Doctor Who"))
+    }
+
     @Test fun onlySeriesWithoutAYearAreLookedUp() {
         assertTrue(SeriesYears.needs(Anime("Tulsa King", "Série", emptyList(), "t")))
         assertFalse(SeriesYears.needs(Anime("Tulsa King", "Série", emptyList(), "t", year = 2022)))

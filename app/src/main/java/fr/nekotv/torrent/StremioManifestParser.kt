@@ -97,6 +97,10 @@ class StremioManifestParser(private val context: android.content.Context?) {
                     // ("… : Le retour") must not reject the English release of the same title.
                     val titled = if (anime.tag == "Série" && contentId.startsWith("tt"))
                         cinemetaName(contentId)?.let { anime.copy(aliases = anime.aliases + it) } ?: anime else anime
+                    // Which edition: the series' first year and the episode's air year (official list).
+                    val firstYear = anime.firstAired?.take(4)?.toIntOrNull() ?: anime.year
+                    val airYear = episode?.let { ep -> fr.nekotv.SeriesCanon.cachedFor(anime)?.videos
+                        ?.firstOrNull { it.season == ep.seasonNumber && it.episode == ep.number }?.released?.take(4)?.toIntOrNull() }
                     val configuredUrl = if (prefs != null) manifestUrl(prefs) else DEFAULT_TORRENTIO_MANIFEST_URL
                     val typePath = if (anime.tag == "Film") "movie" else "series"
                     val idPath = if (anime.tag == "Film") {
@@ -126,7 +130,7 @@ class StremioManifestParser(private val context: android.content.Context?) {
                         if (!ok) return null
                         return parser.parseManifest(body!!, includeVo).filterNot { when (anime.tag) {
                             "Film" -> !matchesMovieRelease(anime, it.name) || conflictsWithFilmPart(anime, it.name)
-                            "Série" -> conflictsWithSeriesTitle(titled, it.name)
+                            "Série" -> conflictsWithSeriesTitle(titled, it.name) || conflictsWithSeriesEdition(it.name, firstYear, airYear, anime.title)
                             else -> false
                         } }
                     }
@@ -266,6 +270,25 @@ class StremioManifestParser(private val context: android.content.Context?) {
             return (listOf(anime.title) + anime.aliases + anime.localizedTitles.values +
                 TitleAliases.exactVariants(anime.title)).map(::words)
                 .filter { it.length >= 3 }.any { published.contains(" $it ") }
+        }
+
+        private val releaseYear = Regex("(?<![0-9])((?:19|20)\\d{2})(?![0-9]|p\\b|i\\b)")
+        private val yearRange = Regex("(?<![0-9])((?:19|20)\\d{2})\\s*[-–]\\s*(?:19|20)\\d{2}(?![0-9])")
+
+        /**
+         * A release of another series of the same name: Torrentio sometimes files the 2024 "Doctor Who"
+         * under the 2005 one. A year written in the release cannot come before the series began nor
+         * after the episode aired (one year apart at most); a range ("2005-2022", a complete pack)
+         * counts by its first year. Years that belong to the title itself are ignored.
+         */
+        internal fun conflictsWithSeriesEdition(release: String, firstYear: Int?, airYear: Int?, title: String): Boolean {
+            if (firstYear == null) return false
+            val own = releaseYear.findAll(title).map { it.value.toInt() }.toSet()
+            return release.lineSequence().take(2).any { line ->
+                val text = line.substringAfterLast('/').replace(yearRange) { it.groupValues[1] }
+                releaseYear.findAll(text).map { it.groupValues[1].toInt() }.filter { it !in own }
+                    .any { year -> year < firstYear - 1 || (airYear != null && year > airYear + 1) }
+            }
         }
 
         internal fun conflictsWithSeriesTitle(anime: Anime, release: String): Boolean {

@@ -306,11 +306,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawArtwork(bitmap:
 }
 
 @Composable
-fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", selected: Boolean = false, onClick: () -> Unit) {
+fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", selected: Boolean = false,
+    /** Another series of the results bears the same name: its year is part of its title. */
+    homonym: Boolean = false, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val motion = MotionEnabled.current
     val currentLanguage = LocalTitleLanguage.current
-    val shown = remember(anime.id, anime.provider, currentLanguage) { anime.displayTitle(currentLanguage) }
+    val shown = remember(anime.id, anime.provider, currentLanguage, homonym, anime.year) {
+        anime.displayTitle(currentLanguage).let { title ->
+            CatalogIdentity.effectiveYear(anime)?.takeIf { homonym && !title.contains(it.toString()) }?.let { "$title ($it)" } ?: title
+        }
+    }
     val highlightedTitle = remember(shown, query) { SearchHighlighting.highlight(shown, query) }
 
     val scale by animateFloatAsState(if ((focused || selected) && motion) 1.04f else 1f,
@@ -374,7 +380,7 @@ fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", 
             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).heightIn(min = 40.dp))
         else Text(highlightedTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).heightIn(min = 40.dp))
-        Text(listOfNotNull(CatalogIdentity.effectiveYear(anime)?.toString()).joinToString(" · "), color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(SeriesEditions.period(anime).orEmpty(), color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
