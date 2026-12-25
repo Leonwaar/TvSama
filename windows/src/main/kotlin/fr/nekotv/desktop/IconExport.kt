@@ -18,7 +18,7 @@ object IconExport {
     }
 
     /** Fond de l'icône : le noir du lanceur Android (tvsama_icon_background). */
-    private val background = java.awt.Color(0x08, 0x0A, 0x0B)
+    private val iconBackground = java.awt.Color(0x08, 0x0A, 0x0B)
 
     /**
      * La sorcière sur un carré noir aux coins arrondis, comme les icônes de Windows 11 : sur fond
@@ -29,7 +29,7 @@ object IconExport {
             setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
             setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
             setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            color = background
+            color = iconBackground
             val radius = maxOf(2.0, size * .4)
             fill(java.awt.geom.RoundRectangle2D.Double(0.0, 0.0, size.toDouble(), size.toDouble(), radius, radius))
             // Recadrage centré au carré, sans déformer l'image d'origine, avec une marge : le balai
