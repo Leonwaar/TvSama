@@ -1471,14 +1471,20 @@ class StreamFlixProviderManager private constructor() {
                 includeVo = language == "VOSTFR" && subtitlesOn)
         }.getOrElse { emptyList<VideoSource>() }
         crashLog("Torrentio", "${candidates.size} source(s) brute(s) pour ${anime.title}", null)
+        // Live state of each swarm (seeders announced by add-ons are often months old), then a
+        // ranking against what this connection actually reached on earlier torrents.
+        val live = fr.nekotv.torrent.TorrentHealth.refresh(candidates)
+        val connection = fr.nekotv.torrent.TorrentBandwidth.estimate(preferences)
+        val runtime = fr.nekotv.torrent.StreamQualityPicker.runtimeSeconds(anime.tag, anime.genres)
+        crashLog("Torrentio", "État réel : ${live.count { it.seeders > 0 }} torrent(s) partagé(s) sur ${live.size}, connexion ≈ ${connection * 8 / 1_000_000} Mbit/s", null)
         val direct = fr.nekotv.torrent.StreamQualityPicker.filterAndRank(
-            candidates, allowedLanguages = setOf(language))
-        val originalVersions = if (language == "VOSTFR" && subtitlesOn) candidates.filter { it.language == "VO" } else emptyList()
+            live, allowedLanguages = setOf(language), connectionBytesPerSecond = connection, runtimeSeconds = runtime)
+        val originalVersions = if (language == "VOSTFR" && subtitlesOn) live.filter { it.language == "VO" } else emptyList()
         if (direct.isNotEmpty() && originalVersions.isNotEmpty()) onPartial(direct)
         val sidecar = if (originalVersions.isNotEmpty()) frenchSubtitles() else emptyList()
         val subtitledVo = subtitledOriginalSources(originalVersions, sidecar, anime.originalLanguage)
         val filtered = fr.nekotv.torrent.StreamQualityPicker.filterAndRank(
-            direct + subtitledVo, allowedLanguages = setOf(language))
+            direct + subtitledVo, allowedLanguages = setOf(language), connectionBytesPerSecond = connection, runtimeSeconds = runtime)
         crashLog("Torrentio", "${filtered.size} source(s) après filtrage (langue=$language)", null)
         return filtered.map { it.copy(originalLanguage = anime.originalLanguage) }
     }
@@ -1500,6 +1506,10 @@ class StreamFlixProviderManager private constructor() {
         source.provider == "Torrentio" -> when {
             // A French track still to be confirmed comes after every confirmed version.
             source.name.endsWith(fr.nekotv.torrent.UNVERIFIED_FRENCH_AUDIO) -> 4
+            // Same groups as StreamQualityPicker: sustainable, tight, unlikely.
+            source.playability >= 2 -> 1
+            source.playability == 1 -> 2
+            source.playability == 0 -> 3
             source.seeders >= 20 -> 1
             source.seeders >= 5 -> 2
             else -> 3
@@ -1691,7 +1701,11 @@ data class VideoSubtitle(val url: String, val language: String = "fr", val label
 data class VideoSource(val name: String, val url: String, val language: String, val quality: String, val provider: String,
     val headers: Map<String, String> = emptyMap(), val subtitles: List<VideoSubtitle> = emptyList(), val mimeType: String? = null,
     val latencyMs: Long = -1, val reachable: Boolean = true, val serverId: String = "",
-    val originalLanguage: String? = null, val fileIndex: Int = 0, val seeders: Int = -1)
+    val originalLanguage: String? = null, val fileIndex: Int = 0, val seeders: Int = -1,
+    /** Torrents: clients still downloading (-1 unknown) and size of the video file in bytes (-1 unknown). */
+    val leechers: Int = -1, val sizeBytes: Long = -1,
+    /** Torrents: 0–3, how well the swarm and the connection sustain this file (StreamQualityPicker.fit); -1 not rated. */
+    val playability: Int = -1)
 
 internal fun Anime.isLiveContent() = isLive || tag == "Direct" || provider == "Pluto TV FR"
 

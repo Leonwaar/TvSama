@@ -366,6 +366,7 @@ class StremioManifestParser(private val context: android.content.Context?) {
                     val fileIndex = stream.get("fileIdx")?.asString?.toIntOrNull() ?: -1
                     val quality = detectQuality(title)
                     val seeders = Regex("👤\\s*([0-9]+)").find(title)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                    val sizeBytes = sizeBytes(title)
                     val offered = versions(title, videoHash, includeVo)
                     crashLog("Torrentio", "${title.lineSequence().first().take(90)} → ${offered.joinToString { "${it.first}${if (it.second) "" else "?"}" }.ifBlank { "rejeté" }}", null)
                     for ((language, confirmed) in offered) {
@@ -382,7 +383,8 @@ class StremioManifestParser(private val context: android.content.Context?) {
                                 subtitles = emptyList(),
                                 mimeType = "application/x-bittorrent",
                                 fileIndex = fileIndex,
-                                seeders = seeders
+                                seeders = seeders,
+                                sizeBytes = sizeBytes
                             )
                         )
                     }
@@ -397,6 +399,14 @@ class StremioManifestParser(private val context: android.content.Context?) {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    /** Size published by the add-on ("💾 1.75 GB", "💾 319.49 MB"): the episode's file in a pack. */
+    internal fun sizeBytes(title: String): Long {
+        val match = Regex("💾\\s*([0-9]+(?:[.,][0-9]+)?)\\s*([KMGT])i?B", RegexOption.IGNORE_CASE).find(title) ?: return -1
+        val value = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return -1
+        val unit = when (match.groupValues[2].uppercase()) { "K" -> 1L shl 10; "M" -> 1L shl 20; "G" -> 1L shl 30; else -> 1L shl 40 }
+        return (value * unit).toLong()
     }
 
     /**
