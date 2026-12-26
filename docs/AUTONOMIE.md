@@ -82,6 +82,17 @@ pas ceux qui passent par une API (FrenchStream, Wiflix, Movix).
   liste livrée restant en renfort ; sans tracker, le DHT trouve encore des pairs.
 - Pistes réelles enregistrées par version de torrent : une version VF annoncée à tort est écartée,
   et le verdict vaut pour les prochaines fois.
+- **État réel de chaque essaim** demandé aux trackers juste avant de proposer les torrents (scrape
+  UDP, BEP 15 : quelques dizaines d'octets, 2,5 s au plus, rien n'est téléchargé). Le nombre de
+  sources publié par les extensions date de leur indexation et ne sert plus qu'en l'absence de
+  réponse. Un torrent sans source sur deux trackers n'est plus proposé (`TorrentHealth`).
+- **Choix selon la connexion** : la taille du fichier est comparée au débit nécessaire pour le
+  lire, avec ce que l'essaim et la connexion peuvent donner. La connexion est apprise lecture après
+  lecture (`TorrentBandwidth`). La meilleure qualité tenable passe en tête ; sur une connexion
+  légère, une copie plus légère démarre avant un 1080p qui s'arrêterait (`StreamQualityPicker`).
+- **Démarrage** : l'index d'un MP4 (en fin de fichier) et le début sont demandés ensemble. Un pair
+  qui garde nos demandes sans presque rien envoyer est écarté pendant la lecture (`TorrentSession`).
+  Sur Sintel, la première image arrivait après 30 à 37 s ; elle arrive maintenant après 14 à 23 s.
 
 ### Certificats HTTPS
 
@@ -152,9 +163,11 @@ Limites connues, par ordre de risque :
 
 - Tests : `./gradlew :app:testDebugUnitTest :streamflix:testDebugUnitTest` et `./gradlew -p windows test`
   (`StremioAddonsTest`, `TrackerListTest`, `ProviderReliabilityTest`, `SourceDirectoryTest`,
-  `SystemTrustTest`, `TmdbAccessTest`, `CinemetaMetadataTest`, `PlayerPageScanTest`, `SeriesCanonTest`).
+  `SystemTrustTest`, `TmdbAccessTest`, `CinemetaMetadataTest`, `PlayerPageScanTest`, `SeriesCanonTest`,
+  `TorrentHealthTest`, `TorrentPlayabilityTest`, `TorrentStartTest`).
 - Sur le vrai réseau (pages publiques, lecture seule) : `AutonomySmoke` (extensions, trackers, wiki
-  FMHY depuis GitHub), `TorrentSmoke` (un film libre lu de bout en bout) et `PageScanSmoke` (lecture
+  FMHY depuis GitHub), `TorrentSmoke` (un film libre lu de bout en bout, avec le temps jusqu'à la première image),
+  `TorrentStartProbe` (le démarrage d'un torrent morceau par morceau) et `PageScanSmoke` (lecture
   de secours des pages données en arguments) et `SearchSmoke` (une recherche, une fiche et les
   sources d'un épisode), dans les classes de test du module `windows`.
 - Dans l'application : Réglages, puis Sources. L'état de chaque site et l'origine de chaque adresse

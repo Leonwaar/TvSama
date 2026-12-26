@@ -51,6 +51,10 @@ fun main(args: Array<String>): Unit = runBlocking {
             for (language in listOf("VF", "VOSTFR")) {
                 val sources = withTimeoutOrNull(120_000) { manager.resolveSources(details, episode, language) }.orEmpty()
                 println("[sources $language] ${sources.size} : ${sources.take(8).joinToString { "${it.provider}/${it.name.take(40)}" }}")
+                sources.filter { it.mimeType == "application/x-bittorrent" }.forEach {
+                    println("  [torrent] ${it.quality} ${if (it.sizeBytes > 0) "${it.sizeBytes shr 20} Mo" else "taille ?"} sources=${it.seeders} clients=${it.leechers} " +
+                        "tenue=${it.playability} | ${it.name.lineSequence().first().take(70)}")
+                }
             }
         }
     }

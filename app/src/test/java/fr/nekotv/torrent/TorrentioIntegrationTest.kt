@@ -135,7 +135,7 @@ class TorrentioIntegrationTest {
         val cam = VideoSource("Film.FRENCH.HDCAM.720p", "magnet:?xt=b", "VF", "720p", "Torrentio", seeders = 50)
         val weak = VideoSource("Film VF", "magnet:?xt=c", "VF", "1080p", "Torrentio", seeders = 1)
         val healthy = VideoSource("Film VF", "magnet:?xt=d", "VF", "720p", "Torrentio", seeders = 30)
-        assertEquals(listOf(healthy, weak), StreamQualityPicker.filterAndRank(listOf(dead, cam, weak, healthy)))
+        assertEquals(listOf(healthy.url, weak.url), StreamQualityPicker.filterAndRank(listOf(dead, cam, weak, healthy)).map { it.url })
     }
 
     // ---------- 4. Règle métier "pas de VF = pas de torrent" ----------

@@ -52,6 +52,100 @@ class TorrentSession(context: Context, private val peerLimit: Int,
             return magnet + publicTrackers.filter { it !in present }.joinToString("") { "&tr=" + java.net.URLEncoder.encode(it, "UTF-8") }
         }
 
+        /** Settings of every session (watching and downloads): peers, DHT, trackers, streaming timeouts. */
+        internal fun streamingSettings(peerLimit: Int): org.libtorrent4j.SettingsPack {
+            val settings = org.libtorrent4j.SettingsPack()
+            // Configuration complète : pairs, DHT, LSD, limites
+            if (peerLimit > 0) {
+                settings.connectionsLimit(peerLimit)
+            }
+            // Activer DHT (découverte décentralisée) et LSD (détection locale)
+            settings.setEnableDht(true)
+            settings.setEnableLsd(true)
+            // Nœuds de bootstrap DHT connus (réseau BitTorrent principal)
+            settings.setDhtBootstrapNodes(
+                "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881"
+            )
+            // Limites actives (DHT, LSD, trackers)
+            settings.activeDhtLimit(50)
+            settings.activeLsdLimit(30)
+            settings.activeTrackerLimit(10)
+            // libtorrent4j 2.1.0-39 bundles an OpenSSL built without thread safety: hashing
+            // pieces on several threads corrupts memory and kills the app. Zero disk and
+            // hash threads make libtorrent do that work on its single network thread.
+            settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.aio_threads.swigValue(), 0)
+            settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.hashing_threads.swigValue(), 0)
+            // Streaming: give up on a stalled peer quickly and ask every tracker at once.
+            settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.request_timeout.swigValue(), 10)
+            settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.piece_timeout.swigValue(), 8)
+            settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.peer_connect_timeout.swigValue(), 7)
+            settings.setBoolean(org.libtorrent4j.swig.settings_pack.bool_types.announce_to_all_trackers.swigValue(), true)
+            settings.setBoolean(org.libtorrent4j.swig.settings_pack.bool_types.announce_to_all_tiers.swigValue(), true)
+            settings.setBoolean(org.libtorrent4j.swig.settings_pack.bool_types.strict_end_game_mode.swigValue(), false)
+            // A peer that could send a whole piece within 20 s (libtorrent's default) got all its
+            // blocks: 8 blocks for a 6 KB/s peer is a 20 s wait for the piece the player needs.
+            settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.whole_pieces_threshold.swigValue(), 2)
+            return settings
+        }
+
+        /**
+         * Whether to keep waiting for the file's first piece. Past the usual 18 s, a torrent whose
+         * data flows fast enough to bring a whole piece within ~15 s gets up to 45 s: large releases
+         * use 8–32 MB pieces, which a fixed wait abandoned at 14 MB/s with 42 seeds.
+         */
+        internal fun keepWaitingForStart(elapsedMs: Long, rateBytesPerSecond: Long, pieceBytes: Int): Boolean = when {
+            elapsedMs < 18_000 -> true
+            elapsedMs >= 45_000 -> false
+            else -> rateBytesPerSecond >= maxOf(64 * 1024L, pieceBytes / 15L)
+        }
+
+        /** Whether to keep waiting for the metadata: 12 s, or 20 s while peers are connected. */
+        internal fun keepWaitingForMetadata(elapsedMs: Long, peers: Int, longWait: Boolean): Boolean = when {
+            longWait -> elapsedMs < 90_000
+            elapsedMs < 12_000 -> true
+            else -> peers > 0 && elapsedMs < 20_000
+        }
+
+        /** A connected peer as seen by [tricklers]: address, payload rate (bytes/s), blocks (16 KB) we wait for. */
+        internal data class PeerRate(val address: String, val rate: Int, val queued: Int)
+
+        /**
+         * Peers to drop while watching, checked every second. libtorrent leaves a block with a peer
+         * as long as that peer sends anything: on Sintel (40 peers, 1.5 MB/s) the last block of the
+         * piece the player needed stayed 13 to 34 s with peers sending 1 to 4 KB/s, and the first
+         * image came after 30 to 37 s. A peer holding our requests is dropped when, three seconds in
+         * a row, it sends less than 1/40 of the torrent's rate (at least 8 KB/s) or would need more
+         * than 6 s to send what we asked (a fast peer that slowed down with a long queue), while
+         * three other peers deliver; at most a quarter of the peers at once, and never below eight
+         * peers, so a small swarm keeps every peer it has. With this: 14 to 23 s.
+         */
+        internal fun tricklers(peers: List<PeerRate>, strikes: MutableMap<String, Int>): List<String> {
+            val total = peers.sumOf { it.rate.toLong() }
+            val slow = maxOf(8 * 1024L, total / 40)
+            val room = minOf(peers.size / 4, peers.size - 8)
+            if (room <= 0 || peers.count { it.rate >= slow } < 3) { strikes.clear(); return emptyList() }
+            val holding = peers.filter { it.queued > 0 && (it.rate < slow || it.queued * 16_384L > it.rate * 6L) }.map { it.address }.toSet()
+            strikes.keys.retainAll(holding)
+            holding.forEach { strikes.merge(it, 1, Int::plus) }
+            return holding.filter { (strikes[it] ?: 0) >= 3 }.take(room).onEach(strikes::remove)
+        }
+
+        /**
+         * Pieces asked for as soon as the metadata is known, besides the first one: about 1 MB of the
+         * head (players read ahead before seeking), and the tail where the index lives. An MP4 keeps
+         * its index (moov, 0.5 % of a film) at the end and plays nothing without it: 1 % of the file,
+         * 1 to 8 MB. Other containers only need their last pieces.
+         */
+        internal fun startPieces(firstPiece: Int, lastPiece: Int, pieceSize: Int, fileSize: Long, mp4: Boolean): Pair<IntRange, IntRange> {
+            val piece = pieceSize.coerceAtLeast(16 * 1024).toLong()
+            val head = (1024L * 1024 / piece).toInt().coerceIn(2, 8)
+            val tailBytes = if (mp4) (fileSize / 100).coerceIn(1024L * 1024, 8L * 1024 * 1024) else 2 * piece
+            val tail = ((tailBytes + piece - 1) / piece).toInt().coerceAtLeast(2)
+            val headRange = firstPiece + 1..minOf(lastPiece, firstPiece + head - 1)
+            val tailRange = maxOf(headRange.last + 1, lastPiece - tail + 1)..lastPiece
+            return headRange to tailRange
+        }
+
         /** Pieces to request ahead of the playhead: about 24 MB, at least 8 pieces, at most 64. */
         internal fun readAheadWindow(piece: Int, pieceSize: Int, total: Int): IntRange {
             val count = (24L * 1024 * 1024 / pieceSize.coerceAtLeast(16 * 1024)).toInt().coerceIn(8, 64)
@@ -59,6 +153,8 @@ class TorrentSession(context: Context, private val peerLimit: Int,
         }
     }
     @Volatile private var lastReadPiece = -1
+    /** Best smoothed download rate seen while watching, learnt by TorrentBandwidth at the end. */
+    @Volatile private var peakRate = 0L
     private val counted = java.util.concurrent.atomic.AtomicBoolean(false)
     // Never the main thread: every libtorrent call waits for the session's lock, which a busy
     // download holds for seconds; on the main thread that froze the whole app (opening a title).
@@ -123,34 +219,7 @@ class TorrentSession(context: Context, private val peerLimit: Int,
                     sessionManager?.start(org.libtorrent4j.SessionParams().apply { setPosixDiskIO() })
                     sessionHandle = SessionHandle(sessionManager!!.swig())
 
-                    // Configuration complète : pairs, DHT, LSD, limites
-                    val settings = org.libtorrent4j.SettingsPack()
-                    if (peerLimit > 0) {
-                        settings.connectionsLimit(peerLimit)
-                    }
-                    // Activer DHT (découverte décentralisée) et LSD (détection locale)
-                    settings.setEnableDht(true)
-                    settings.setEnableLsd(true)
-                    // Nœuds de bootstrap DHT connus (réseau BitTorrent principal)
-                    settings.setDhtBootstrapNodes(
-                        "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881"
-                    )
-                    // Limites actives (DHT, LSD, trackers)
-                    settings.activeDhtLimit(50)
-                    settings.activeLsdLimit(30)
-                    settings.activeTrackerLimit(10)
-                    // libtorrent4j 2.1.0-39 bundles an OpenSSL built without thread safety: hashing
-                    // pieces on several threads corrupts memory and kills the app. Zero disk and
-                    // hash threads make libtorrent do that work on its single network thread.
-                    settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.aio_threads.swigValue(), 0)
-                    settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.hashing_threads.swigValue(), 0)
-                    // Streaming: give up on a stalled peer quickly and ask every tracker at once.
-                    settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.request_timeout.swigValue(), 10)
-                    settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.piece_timeout.swigValue(), 8)
-                    settings.setInteger(org.libtorrent4j.swig.settings_pack.int_types.peer_connect_timeout.swigValue(), 7)
-                    settings.setBoolean(org.libtorrent4j.swig.settings_pack.bool_types.announce_to_all_trackers.swigValue(), true)
-                    settings.setBoolean(org.libtorrent4j.swig.settings_pack.bool_types.announce_to_all_tiers.swigValue(), true)
-                    settings.setBoolean(org.libtorrent4j.swig.settings_pack.bool_types.strict_end_game_mode.swigValue(), false)
+                    val settings = streamingSettings(peerLimit)
                     sessionHandle?.applySettings(settings)
 
                     streamServer = TorrentStreamServer(this@TorrentSession).apply { start() }
@@ -212,6 +281,7 @@ class TorrentSession(context: Context, private val peerLimit: Int,
             }
 
             state.value = TorrentState.Downloading
+            if (!background) scope.launch { watchPeers(handle) }
             // Start looking for peers while we still need the magnet's metadata.
             sessionHandle?.dhtAnnounce(handle.infoHash())
 
@@ -236,6 +306,7 @@ class TorrentSession(context: Context, private val peerLimit: Int,
                             readyFiles.add(TorrentFile(path, size, i, isReady))
                         }
                         if (readyFiles != _availableFiles.value) _availableFiles.value = readyFiles
+                        if (!background && numFiles > 0) peakRate = maxOf(peakRate, th.status().downloadRate().toLong())
                     } catch (e: Exception) {
                         // Metadata not ready yet or a transient native error: retry next tick.
                     }
@@ -248,9 +319,10 @@ class TorrentSession(context: Context, private val peerLimit: Int,
             // Without this ExoPlayer would receive an incomplete container and fail with
             // PARSING_CONTAINER_UNSUPPORTED.
             // A download can wait for slow peers; someone watching the loading screen cannot.
-            val metaDeadline = System.currentTimeMillis() + if (requireFirstPiece) 12_000 else 90_000
-            while (System.currentTimeMillis() < metaDeadline && state.value == TorrentState.Downloading) {
-                if (_availableFiles.value.isNotEmpty()) break
+            val metaStart = System.currentTimeMillis()
+            while (state.value == TorrentState.Downloading && _availableFiles.value.isEmpty()) {
+                val peers = try { handle.status().numPeers() } catch (_: Exception) { 0 }
+                if (!keepWaitingForMetadata(System.currentTimeMillis() - metaStart, peers, !requireFirstPiece)) break
                 kotlinx.coroutines.delay(400)
             }
             Log.d("TvSamaTorrent", "Metadata: files=${_availableFiles.value.size} peers=${handle.status().numPeers()} seeds=${handle.status().numSeeds()}")
@@ -276,10 +348,14 @@ class TorrentSession(context: Context, private val peerLimit: Int,
             // Wait (bounded) for the file's first piece: it holds the container header.
             val firstPiece = checkNotNull(pieceFor(fileIndex, 0L))
             requestStart(th0, fileIndex, firstPiece)
-            val dataDeadline = System.currentTimeMillis() + 18_000
-            while (System.currentTimeMillis() < dataDeadline && state.value == TorrentState.Downloading) {
+            val dataStart = System.currentTimeMillis()
+            val pieceBytes = try { th0.torrentFile()?.pieceLength() ?: 0 } catch (_: Exception) { 0 }
+            while (state.value == TorrentState.Downloading) {
                 val haveFirst = try { torrentHandle?.havePiece(firstPiece) == true } catch (e: Exception) { false }
                 if (haveFirst) break
+                val rate = try { th0.status().downloadRate().toLong() } catch (_: Exception) { 0L }
+                peakRate = maxOf(peakRate, rate)
+                if (!keepWaitingForStart(System.currentTimeMillis() - dataStart, rate, pieceBytes)) break
                 kotlinx.coroutines.delay(500)
             }
             Log.d("TvSamaTorrent", "First piece: ready=${th0.havePiece(firstPiece)} peers=${th0.status().numPeers()} seeds=${th0.status().numSeeds()} rate=${th0.status().downloadRate()}")
@@ -296,14 +372,55 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     @Volatile var servedFileIndex: Int = 0
 
     /** The header, then the file's last pieces: MP4 « moov » and Matroska cues often sit at the end,
-     *  and the player reads them before the first frame. */
-    private fun requestStart(th: org.libtorrent4j.TorrentHandle, fileIndex: Int, firstPiece: Int) = try {
+     *  and the player reads them before the first frame (see [startPieces]). */
+    private fun requestStart(th: org.libtorrent4j.TorrentHandle, fileIndex: Int, firstPiece: Int) {
+      try {
+        th.setPieceDeadline(firstPiece, 0)
         val file = _availableFiles.value.firstOrNull { it.index == fileIndex }
         val last = file?.let { pieceFor(fileIndex, (it.size - 1).coerceAtLeast(0)) }
-        th.setPieceDeadline(firstPiece, 0)
-        last?.let { for (piece in maxOf(firstPiece + 1, it - 1)..it) th.setPieceDeadline(piece, 400) }
-        for (piece in firstPiece + 1 until minOf(firstPiece + 4, (last ?: firstPiece + 3) + 1)) th.setPieceDeadline(piece, 800)
-    } catch (_: Exception) { }
+        val pieceSize = th.torrentFile()?.pieceLength() ?: 0
+        if (file != null && last != null && last > firstPiece) {
+            val mp4 = Regex("(?i)\\.(mp4|m4v|mov)$").containsMatchIn(file.path)
+            val (head, tail) = startPieces(firstPiece, last, pieceSize, file.size, mp4)
+            // The very end first (MP4 index, Matroska cues), then the head, all before the playhead window.
+            for (piece in tail) th.setPieceDeadline(piece, 200 + (last - piece) * 60)
+            for (piece in head) th.setPieceDeadline(piece, 400 + (piece - firstPiece) * 120)
+        }
+      } catch (_: Exception) { }
+    }
+
+    /** While watching: drops the peers that hold requested blocks but barely send (see [tricklers]). */
+    private suspend fun watchPeers(th: org.libtorrent4j.TorrentHandle) {
+        val strikes = HashMap<String, Int>()
+        val banned = LinkedHashSet<String>()
+        try { watchPeers(th, strikes, banned) } finally {
+            // The next torrent of this session starts with every peer allowed again.
+            if (banned.isNotEmpty()) try { sessionHandle?.swig()?.set_ip_filter(org.libtorrent4j.swig.ip_filter()) } catch (_: Exception) { }
+        }
+    }
+
+    private suspend fun watchPeers(th: org.libtorrent4j.TorrentHandle, strikes: MutableMap<String, Int>, banned: MutableSet<String>) {
+        while (torrentHandle === th && state.value == TorrentState.Downloading) {
+            kotlinx.coroutines.delay(1_000)
+            try {
+                if (th.status().isFinished) break
+                val vector = org.libtorrent4j.swig.peer_info_vector()
+                th.swig().get_peer_info(vector)
+                val peers = vector.map { PeerRate(it.remote_endpoint().address().to_string(), it.payload_down_speed, it.download_queue_length) }
+                val drop = tricklers(peers, strikes).filter(banned::add)
+                if (drop.isEmpty()) continue
+                val filter = org.libtorrent4j.swig.ip_filter()
+                for (address in banned) {
+                    val ec = error_code()
+                    val ip = org.libtorrent4j.swig.address.from_string(address, ec)
+                    if (ec.value() == 0) filter.add_rule(ip, ip, 1)
+                }
+                // Filtered peers are disconnected at once; their blocks go back to the fast peers.
+                sessionHandle?.swig()?.set_ip_filter(filter)
+                Log.d("TvSamaTorrent", "Pairs trop lents écartés : ${drop.size} (${banned.size} au total)")
+            } catch (_: Exception) { }
+        }
+    }
 
     fun fileProgress(fileIndex: Int): Pair<Long, Long>? {
         return try {
@@ -355,9 +472,18 @@ class TorrentSession(context: Context, private val peerLimit: Int,
         try { th.prioritizeFiles(Array(count) { if (it in indices) Priority.DEFAULT else Priority.IGNORE }) } catch (_: Exception) { }
     }
 
+    /** Teaches TorrentBandwidth what this connection reached, once per torrent watched. */
+    private fun learnRate() {
+        val peak = peakRate
+        peakRate = 0
+        if (background || peak <= 0) return
+        runCatching { TorrentBandwidth.record(context.getSharedPreferences("tvsama_settings", Context.MODE_PRIVATE), peak) }
+    }
+
     /** Leaves the current torrent but keeps the session (DHT, peers) warm for the next one. */
     fun dropTorrent() {
         val th = torrentHandle ?: return
+        learnRate()
         torrentHandle = null
         activeTorrents.clear()
         localUrls.clear()
@@ -370,6 +496,7 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     fun downloadRate(): Long = try { torrentHandle?.status()?.downloadRate()?.toLong() ?: 0L } catch (_: Exception) { 0L }
 
     fun stopSession() {
+        learnRate()
         activeTorrents.clear()
         localUrls.clear()
         torrentHandle = null
