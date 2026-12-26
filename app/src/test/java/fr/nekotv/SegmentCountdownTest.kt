@@ -12,14 +12,26 @@ class SegmentCountdownTest {
     private fun play(c: SegmentCountdown, from: Long, to: Long, hasNext: Boolean = true) =
         (from..to step 250).map { c.update(it, duration, segments, hasNext) to c.prompt }
 
-    @Test fun theCountdownShowsOnlyDuringTheSixSecondsBeforeTheIntroThenSkipsIt() {
+    @Test fun theCountdownShowsDuringTheSixSecondsBeforeTheIntroThenSkipsItRightAtItsStart() {
         val c = SegmentCountdown()
-        val steps = play(c, 50_000, 60_000)
-        assertTrue("rien avant les 6 s", steps.filter { (_, prompt) -> prompt != null }.size == (6_000 / 250))
-        assertTrue(steps.filter { it.second != null }.all { it.second!!.segment == intro })
-        assertEquals(6, c.let { SegmentCountdown().apply { update(54_000, duration, segments, true) }.prompt!!.secondsLeft })
+        val steps = (50_000L..60_000L step 250).map { it to (c.update(it, duration, segments, true) to c.prompt) }
+        val prompts = steps.filter { it.second.second != null }
+        assertEquals("rien avant les 6 s", 54_000L, prompts.first().first)
+        assertTrue(prompts.all { it.second.second!!.segment == intro })
+        assertEquals(6, SegmentCountdown().apply { update(54_000, duration, segments, true) }.prompt!!.secondsLeft)
         assertNull("pas pendant le générique", SegmentCountdown().apply { update(54_000, duration, segments, true); update(61_000, duration, segments, true) }.prompt)
-        assertEquals(SegmentCountdown.Outcome.Seek(150_000), steps.last().first)
+        val skip = steps.first { it.second.first is SegmentCountdown.Outcome.Seek }
+        assertEquals(SegmentCountdown.Outcome.Seek(150_000), skip.second.first)
+        assertTrue("le saut part juste avant le début, jamais après", skip.first in 59_500L until 60_000L)
+    }
+
+    @Test fun anIntroAFewSecondsInIsSkippedAtItsStartNotLater() {
+        val c = SegmentCountdown()
+        val soon = SkipSegment("Passer le générique du début", IntroSegment(4_000, 60_000))
+        val steps = (0L..6_000L step 100).map { it to c.update(it, duration, listOf(soon), true) }
+        assertNotNull("le compte à rebours commence tout de suite", SegmentCountdown().apply { update(0, duration, listOf(soon), true) }.prompt)
+        val skip = steps.first { it.second is SegmentCountdown.Outcome.Seek }
+        assertTrue(skip.first in 3_700L until 4_000L)
     }
 
     @Test fun declinedIntroPlaysNormally() {
@@ -42,7 +54,7 @@ class SegmentCountdownTest {
         val prefetch = steps.indexOfFirst { it.first == SegmentCountdown.Outcome.Prefetch }
         assertTrue(prefetch >= 0 && steps[prefetch].second!!.nextEpisode)
         assertEquals("une seule précharge", 1, steps.count { it.first == SegmentCountdown.Outcome.Prefetch })
-        assertEquals(SegmentCountdown.Outcome.NextEpisode, steps.last().first)
+        assertTrue(steps.any { it.first == SegmentCountdown.Outcome.NextEpisode })
     }
 
     @Test fun withoutNextEpisodeTheOutroIsLeftAlone() {
@@ -55,7 +67,7 @@ class SegmentCountdownTest {
         val scene = IntroSegment(1_340_000, 1_370_000)
         val credits = outro.copy(range = IntroSegment(1_300_000, 1_340_000))
         val result = (1_294_000L..1_300_000L step 250).map { c.update(it, duration, listOf(credits), true, scene) }
-        assertEquals(SegmentCountdown.Outcome.Seek(1_340_000), result.last())
+        assertTrue(SegmentCountdown.Outcome.Seek(1_340_000) in result)
     }
 
     @Test fun anIntroAtTheVeryStartIsSkippedAtOnce() {
@@ -74,10 +86,26 @@ class SegmentCountdownTest {
         play(c, 55_000, 60_000)
         assertNotNull(SegmentCountdown().apply { update(55_000, duration, segments, true) }.prompt)
         c.update(20_000, duration, segments, true)
-        assertEquals(SegmentCountdown.Outcome.Seek(150_000), play(c, 55_000, 60_000).last().first)
+        assertTrue(play(c, 55_000, 60_000).any { it.first == SegmentCountdown.Outcome.Seek(150_000) })
     }
 }
 
 class SeekStepTest {
     @Test fun rewindAndForwardUseTheSameFifteenSeconds() = assertEquals(15_000L, PLAYER_SEEK_STEP_MS)
+}
+
+class SegmentsForTest {
+    private val found = EpisodeSegments(intro = IntroSegment(166_020, 197_000))
+
+    @Test fun lesReperesRestentQuandOnChangeDeSource() = kotlinx.coroutines.runBlocking {
+        var asked = 0
+        val kept = segmentsFor(found, null, "tt0436992", 7, 12, false) { _, _, _, _ -> asked++; null }
+        assertEquals(found, kept)
+        assertEquals("pas de nouvelle demande", 0, asked)
+    }
+
+    @Test fun sansReperesUnChangementDeSourceLesRedemande() = kotlinx.coroutines.runBlocking {
+        assertEquals(found, segmentsFor(null, null, "tt0436992", 7, 12, false) { imdb, season, episode, _ ->
+            found.takeIf { imdb == "tt0436992" && season == 7 && episode == 12 } })
+    }
 }

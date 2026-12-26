@@ -2308,7 +2308,8 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
     val context = LocalContext.current
     // Each episode's still, whichever copy (site, version) brought it.
     val stills = remember(episodes) { episodeStills(episodes) }
-    val blurStills = remember { context.getSharedPreferences("tvsama_settings", 0).getBoolean(BLUR_STILLS, false) }
+    // « Flouter l'aperçu » is chosen for this series only, on its page.
+    var blurStills by remember(anime.imdbId, anime.title, anime.year) { mutableStateOf(StillBlur.isOn(context, anime)) }
     // When each season came out, from TMDb (one request per series, kept a week).
     val seasonDates by produceState(emptyMap<Int, String>(), anime.tmdbId, anime.id, anime.imdbId) {
         if (anime.tag != "Série") return@produceState
@@ -2317,7 +2318,15 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
         TitleFacts.tmdbId(context, anime)?.let { id -> SeasonDates.of(context, id).takeIf { it.isNotEmpty() }?.let { value = it + value } }
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Épisodes", style = MaterialTheme.typography.titleLarge)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Épisodes", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (stills.isNotEmpty()) {
+                Text("Flouter l’aperçu", color = Muted, fontSize = 14.sp)
+                CompositionLocalProvider(LocalCompactSettings provides true) {
+                    SettingToggle(blurStills) { blurStills = it; StillBlur.set(context, anime, it) }
+                }
+            }
+        }
         // On its own line, above the seasons: the season row keeps the whole width.
         val current = season
         if (onDownloadSeason != null && current != null) Action(if (current == 0) "↓ Tous les spéciaux" else "↓ Toute la saison $current") { onDownloadSeason(current) }
@@ -2390,9 +2399,6 @@ private fun PersonalSources(onPlay: (VideoSource) -> Unit) {
         else { entries = entries + "${name.trim()}|${url.trim()}"; prefs.edit().putString("items", entries.joinToString("\n")).apply(); showAdd = false; name = ""; url = ""; error = "" }
     }) { Text("Ajouter") } }, dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Annuler") } })
 }
-
-/** Réglage « Flouter l'aperçu » : l'image des épisodes pas encore vus est floutée. */
-internal const val BLUR_STILLS = "blur_stills"
 
 /** "season|number" → the first still any copy of that episode carries. */
 internal fun episodeStills(episodes: List<Episode>): Map<String, String> =

@@ -37,6 +37,15 @@ class AppUpdatesTest {
         assertFalse(prefs.contains("pending_hash"))
         file.delete()
     }
+    @Test fun anOlderCopySharingThePreferencesStillSeesTheNewRelease() {
+        // A newer AppImage, run first, recorded its own release; this older build must still be offered it.
+        prefs.edit().putLong("installed_publication", Instant.parse(date).toEpochMilli())
+            .putLong("installed_built_at", BuildConfig.BUILT_AT_MILLIS + 86_400_000).commit()
+        assertTrue(AppUpdates.shouldOffer(context, release()))
+        // Recorded by this very build: the same release is not offered again.
+        prefs.edit().putLong("installed_built_at", BuildConfig.BUILT_AT_MILLIS).commit()
+        assertFalse(AppUpdates.shouldOffer(context, release()))
+    }
     @Test fun parserUsesPublicationAndUniversalAssetAndSkipsUnpublishedReleases() {
         val json = JSONObject("""{"tag_name":"v0.1","published_at":"2026-10-15T12:00:00Z","assets":[{"name":"app-arm.apk","browser_download_url":"arm","size":2},{"name":"app-universal.apk","browser_download_url":"universal","size":3}]}""")
         assertEquals("universal", AppUpdates.parseRelease(json)?.assetUrl)

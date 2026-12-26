@@ -10,7 +10,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ClosedCaption
@@ -70,20 +69,19 @@ class ControllerState {
     fun touch() { lastActivity = System.currentTimeMillis() }
 }
 
-/** Repère de focus des commandes (player_control_focus / player_round_focus). */
-private fun Modifier.controlFocus(focused: Boolean, round: Boolean): Modifier =
+/** Repère de focus des commandes (player_control_focus) : le même carré pour toutes, celles du milieu comprises. */
+private fun Modifier.controlFocus(focused: Boolean): Modifier =
     if (!focused) this
-    else if (round) this.clip(CircleShape).background(Color(0x26FFFFFF)).border(3.dp, FocusAccent, CircleShape)
     else this.clip(RoundedCornerShape(10.dp)).background(Color(0x59FFFFFF)).border(4.dp, FocusAccent, RoundedCornerShape(10.dp))
 
 @Composable
 private fun ControlButton(
-    icon: ImageVector, description: String, size: Int, round: Boolean, enabled: Boolean = true,
+    icon: ImageVector, description: String, size: Int, enabled: Boolean = true,
     mirrored: Boolean = false, label: String? = null, modifier: Modifier = Modifier, controller: ControllerState, onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    Box(modifier.size(size.dp).controlFocus(focused, round)
+    Box(modifier.size(size.dp).controlFocus(focused)
         .clickable(interactionSource = interaction, indication = null, enabled = enabled) { controller.touch(); onClick() },
         contentAlignment = Alignment.Center) {
         Icon(icon, description, tint = Color.White.copy(alpha = if (enabled) 1f else .35f),
@@ -215,11 +213,11 @@ fun DesktopPlayerView(
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .6f)))
             val icon = if (phone) 56 else 76
             Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                ControlButton(Icons.Filled.Replay, "Reculer de 15 secondes", icon, round = true, label = "15", controller = controller) { seekBy(-fr.nekotv.PLAYER_SEEK_STEP_MS) }
+                ControlButton(Icons.Filled.Replay, "Reculer de 15 secondes", icon, label = "15", controller = controller) { seekBy(-fr.nekotv.PLAYER_SEEK_STEP_MS) }
                 ControlButton(if (playing || (engine.playWhenReady && buffering)) Icons.Filled.PauseCircleFilled else Icons.Filled.PlayCircleFilled,
-                    if (playing) "Pause" else "Lecture", icon, round = true, controller = controller,
+                    if (playing) "Pause" else "Lecture", icon, controller = controller,
                     modifier = Modifier.focusRequester(controller.playPauseFocus)) { togglePlay() }
-                ControlButton(Icons.Filled.Replay, "Avancer de 15 secondes", icon, round = true, mirrored = true, label = "15", controller = controller) { seekBy(fr.nekotv.PLAYER_SEEK_STEP_MS) }
+                ControlButton(Icons.Filled.Replay, "Avancer de 15 secondes", icon, mirrored = true, label = "15", controller = controller) { seekBy(fr.nekotv.PLAYER_SEEK_STEP_MS) }
             }
             LaunchedEffect(Unit) { runCatching { controller.playPauseFocus.requestFocus() } }
 
@@ -290,14 +288,14 @@ fun DesktopPlayerView(
                 Text("  ·  ", color = Color(0xFFBEBEBE), fontSize = 14.sp)
                 Text(formatTime(duration.takeIf { it > 0 } ?: 0), color = Color(0xFFBEBEBE), fontSize = 14.sp)
                 Spacer(Modifier.width(8.dp))
-                ControlButton(Icons.Filled.SkipPrevious, "Épisode précédent", 56, round = false, enabled = onPrevious != null, controller = controller) { onPrevious?.invoke() }
-                ControlButton(Icons.Filled.SkipNext, "Épisode suivant", 56, round = false, enabled = onNext != null, controller = controller) { onNext?.invoke() }
+                ControlButton(Icons.Filled.SkipPrevious, "Épisode précédent", 56, enabled = onPrevious != null, controller = controller) { onPrevious?.invoke() }
+                ControlButton(Icons.Filled.SkipNext, "Épisode suivant", 56, enabled = onNext != null, controller = controller) { onNext?.invoke() }
                 Spacer(Modifier.weight(1f))
                 Box {
                     val textTracks = remember(subtitleMenu) { if (subtitleMenu) engine.textTracks() else emptyList() }
                     val anySelected = remember(subtitleMenu, engine.frameVersion.longValue / 50) { engine.textTracks().any { it.selected } }
                     ControlButton(if (anySelected) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionDisabled, "Sous-titres", 56,
-                        round = false, enabled = subtitlesAvailable || textTracks.isNotEmpty(), controller = controller) { subtitleMenu = true }
+                        enabled = subtitlesAvailable || textTracks.isNotEmpty(), controller = controller) { subtitleMenu = true }
                     PlayerMenu(subtitleMenu, { subtitleMenu = false }) {
                         PlayerMenuItem("Désactivés", textTracks.none { it.selected }) { engine.disableText(); subtitleMenu = false }
                         textTracks.forEach { track ->
@@ -306,7 +304,7 @@ fun DesktopPlayerView(
                     }
                 }
                 Box {
-                    ControlButton(Icons.Filled.Settings, "Réglages", 56, round = false, controller = controller) { settingsMenu = true }
+                    ControlButton(Icons.Filled.Settings, "Réglages", 56, controller = controller) { settingsMenu = true }
                     SettingsMenu(engine, settingsMenu) { settingsMenu = false }
                 }
             }

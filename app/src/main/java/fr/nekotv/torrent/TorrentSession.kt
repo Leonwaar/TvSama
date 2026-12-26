@@ -146,6 +146,24 @@ class TorrentSession(context: Context, private val peerLimit: Int,
             return headRange to tailRange
         }
 
+        /**
+         * Bytes from the start of the file to hold before the player opens it: a few seconds of
+         * video when the swarm is fast, more when it barely keeps up (fewer stalls later). The
+         * bitrate is the file's size over its expected running time.
+         */
+        internal fun startBuffer(fileSize: Long, runtimeSeconds: Int, rateBytesPerSecond: Long): Long {
+            val bitrate = fileSize / runtimeSeconds.coerceAtLeast(600)
+            val seconds = when {
+                rateBytesPerSecond >= bitrate * 3 / 2 -> 6
+                rateBytesPerSecond >= bitrate -> 15
+                else -> 30
+            }
+            return (bitrate * seconds).coerceIn(1L shl 20, 48L shl 20).coerceAtMost(fileSize)
+        }
+
+        /** Longest wait for that buffer once the first piece is there: past it, playback starts anyway. */
+        internal const val BUFFER_WAIT_MS = 40_000L
+
         /** Pieces to request ahead of the playhead: about 24 MB, at least 8 pieces, at most 64. */
         internal fun readAheadWindow(piece: Int, pieceSize: Int, total: Int): IntRange {
             val count = (24L * 1024 * 1024 / pieceSize.coerceAtLeast(16 * 1024)).toInt().coerceIn(8, 64)
@@ -163,6 +181,14 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     private val context: Context
 
     val state = MutableStateFlow<TorrentState>(TorrentState.Idle)
+
+    /** What the loading screen shows: the step, how much of the start is there, the speed and peers. */
+    data class StartProgress(val step: Step = Step.Peers, val fraction: Float = 0f, val rate: Long = 0, val peers: Int = 0) {
+        enum class Step { Peers, Start, Buffer }
+    }
+    val startProgress = MutableStateFlow(StartProgress())
+    /** Most peers connected at once while watching: a swarm too small says nothing about the connection. */
+    @Volatile private var peakPeers = 0
     private val _availableFiles = MutableStateFlow<List<TorrentFile>>(emptyList())
     val availableFiles: StateFlow<List<TorrentFile>> = _availableFiles.asStateFlow()
 
@@ -242,7 +268,9 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     }
 
     suspend fun addTorrent(magnetUri: String, preferredFileIndex: Int = -1,
-        requireFirstPiece: Boolean = true): String? = withContext(Dispatchers.IO) {
+        requireFirstPiece: Boolean = true,
+        /** Expected running time of the video, for the start buffer (see [startBuffer]). */
+        runtimeSeconds: Int = 45 * 60): String? = withContext(Dispatchers.IO) {
         initialized.withLock { }
         // Already downloading this magnet: reuse its local URL instead of failing.
         val cacheKey = "$magnetUri#$preferredFileIndex"
@@ -306,7 +334,7 @@ class TorrentSession(context: Context, private val peerLimit: Int,
                             readyFiles.add(TorrentFile(path, size, i, isReady))
                         }
                         if (readyFiles != _availableFiles.value) _availableFiles.value = readyFiles
-                        if (!background && numFiles > 0) peakRate = maxOf(peakRate, th.status().downloadRate().toLong())
+                        if (!background && numFiles > 0) { peakRate = maxOf(peakRate, th.status().downloadRate().toLong()); notePeers(th) }
                     } catch (e: Exception) {
                         // Metadata not ready yet or a transient native error: retry next tick.
                     }
@@ -322,6 +350,7 @@ class TorrentSession(context: Context, private val peerLimit: Int,
             val metaStart = System.currentTimeMillis()
             while (state.value == TorrentState.Downloading && _availableFiles.value.isEmpty()) {
                 val peers = try { handle.status().numPeers() } catch (_: Exception) { 0 }
+                startProgress.value = StartProgress(StartProgress.Step.Peers, 0f, 0, peers)
                 if (!keepWaitingForMetadata(System.currentTimeMillis() - metaStart, peers, !requireFirstPiece)) break
                 kotlinx.coroutines.delay(400)
             }
@@ -355,11 +384,14 @@ class TorrentSession(context: Context, private val peerLimit: Int,
                 if (haveFirst) break
                 val rate = try { th0.status().downloadRate().toLong() } catch (_: Exception) { 0L }
                 peakRate = maxOf(peakRate, rate)
+                notePeers(th0)
+                startProgress.value = StartProgress(StartProgress.Step.Start, 0f, rate, peakPeersNow(th0))
                 if (!keepWaitingForStart(System.currentTimeMillis() - dataStart, rate, pieceBytes)) break
                 kotlinx.coroutines.delay(500)
             }
             Log.d("TvSamaTorrent", "First piece: ready=${th0.havePiece(firstPiece)} peers=${th0.status().numPeers()} seeds=${th0.status().numSeeds()} rate=${th0.status().downloadRate()}")
             check(th0.havePiece(firstPiece)) { "Les pairs n’ont pas envoyé le début de la vidéo" }
+            awaitStartBuffer(th0, fileIndex, firstPiece, runtimeSeconds)
             url.also { localUrls[cacheKey] = it }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -370,6 +402,40 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     }
 
     @Volatile var servedFileIndex: Int = 0
+
+    private fun peakPeersNow(th: org.libtorrent4j.TorrentHandle): Int = try { th.status().numPeers() } catch (_: Exception) { 0 }
+    private fun notePeers(th: org.libtorrent4j.TorrentHandle) { peakPeers = maxOf(peakPeers, peakPeersNow(th)) }
+
+    /**
+     * Holds the loading screen until the player can really start: the head of the file, its last
+     * pieces (index, cues) and a few seconds of video (see [startBuffer]). Before, the screen
+     * closed on the first piece and the player then waited, black, for the rest.
+     */
+    private suspend fun awaitStartBuffer(th: org.libtorrent4j.TorrentHandle, fileIndex: Int, firstPiece: Int, runtimeSeconds: Int) {
+        try {
+            val file = _availableFiles.value.firstOrNull { it.index == fileIndex } ?: return
+            val last = pieceFor(fileIndex, (file.size - 1).coerceAtLeast(0)) ?: return
+            val pieceSize = th.torrentFile()?.pieceLength() ?: return
+            val mp4 = Regex("(?i)\\.(mp4|m4v|mov)$").containsMatchIn(file.path)
+            val rate = th.status().downloadRate().toLong()
+            val bufferEnd = pieceFor(fileIndex, startBuffer(file.size, runtimeSeconds, rate) - 1) ?: firstPiece
+            val (head, tail) = startPieces(firstPiece, last, pieceSize, file.size, mp4)
+            val wanted = ((firstPiece..maxOf(bufferEnd, head.last)) + tail).distinct()
+            // The buffer after the head, in order, behind the head and the tail already asked for.
+            wanted.filter { it > head.last && it !in tail }.forEachIndexed { i, piece -> th.setPieceDeadline(piece, 1_500 + i * 150) }
+            val started = System.currentTimeMillis()
+            while (state.value == TorrentState.Downloading && torrentHandle === th) {
+                val have = wanted.count { th.havePiece(it) }
+                val now = th.status().downloadRate().toLong()
+                peakRate = maxOf(peakRate, now)
+                notePeers(th)
+                startProgress.value = StartProgress(StartProgress.Step.Buffer, have.toFloat() / wanted.size, now, peakPeersNow(th))
+                if (have == wanted.size || System.currentTimeMillis() - started >= BUFFER_WAIT_MS) break
+                kotlinx.coroutines.delay(400)
+            }
+            Log.d("TvSamaTorrent", "Start buffer: ${wanted.count { th.havePiece(it) }}/${wanted.size} pieces in ${System.currentTimeMillis() - started} ms")
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+    }
 
     /** The header, then the file's last pieces: MP4 « moov » and Matroska cues often sit at the end,
      *  and the player reads them before the first frame (see [startPieces]). */
@@ -475,9 +541,10 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     /** Teaches TorrentBandwidth what this connection reached, once per torrent watched. */
     private fun learnRate() {
         val peak = peakRate
-        peakRate = 0
+        val peers = peakPeers
+        peakRate = 0; peakPeers = 0
         if (background || peak <= 0) return
-        runCatching { TorrentBandwidth.record(context.getSharedPreferences("tvsama_settings", Context.MODE_PRIVATE), peak) }
+        runCatching { TorrentBandwidth.record(context.getSharedPreferences("tvsama_settings", Context.MODE_PRIVATE), peak, peers) }
     }
 
     /** Leaves the current torrent but keeps the session (DHT, peers) warm for the next one. */

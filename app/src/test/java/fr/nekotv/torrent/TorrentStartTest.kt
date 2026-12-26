@@ -67,4 +67,22 @@ class TorrentStartTest {
         val starting = swarm(fast = 2, slow = 12)
         repeat(4) { assertEquals(emptyList<String>(), TorrentSession.tricklers(starting, strikes)) }
     }
+
+    @Test fun theStartBufferGrowsWhenTheSwarmBarelyKeepsUp() {
+        val episode = 350L shl 20 // 350 Mo pour 45 min : environ 136 Ko/s
+        val fast = TorrentSession.startBuffer(episode, 45 * 60, 1_000_000)
+        val slow = TorrentSession.startBuffer(episode, 45 * 60, 84_000)
+        assertEquals("6 s de vidéo, au moins 1 Mo", 1L shl 20, fast)
+        assertTrue("30 s quand le débit est sous celui de la vidéo", slow in (3L shl 20)..(5L shl 20))
+        // Un gros fichier : jamais plus de 48 Mo d'attente.
+        assertEquals(48L shl 20, TorrentSession.startBuffer(30L shl 30, 110 * 60, 100_000))
+        // Un tout petit fichier n'attend pas plus que lui-même.
+        assertEquals(200_000L, TorrentSession.startBuffer(200_000L, 45 * 60, 0))
+    }
+
+    @Test fun aSmallSwarmNeverMakesTheConnectionLookSlower() {
+        assertTrue(TorrentBandwidth.learns(2_500_000, 3_000_000, peers = 2))
+        assertTrue(!TorrentBandwidth.learns(2_500_000, 84_000, peers = 2))
+        assertTrue(TorrentBandwidth.learns(2_500_000, 1_200_000, peers = 25))
+    }
 }

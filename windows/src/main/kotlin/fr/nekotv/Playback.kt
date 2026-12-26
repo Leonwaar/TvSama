@@ -119,8 +119,9 @@ internal fun NativeTvSamaPlayer(
     var durationApproved by remember(source, anime?.tag) { mutableStateOf(live || anime?.tag !in listOf("Film", "Série")) }
     var durationRejected by remember(source) { mutableStateOf(false) }
     var playbackSampleConfirmed by remember(source) { mutableStateOf(false) }
-    LaunchedEffect(imdbId, seasonNumber, episodeNumber, isMovie, offlineSegments) {
-        segments = offlineSegments ?: fetchSegments(imdbId, seasonNumber, episodeNumber, isMovie)
+    // Kept from one source to the next; asked again on a switch when none came (timeout, busy network).
+    LaunchedEffect(imdbId, seasonNumber, episodeNumber, isMovie, offlineSegments, source.url) {
+        segments = segmentsFor(segments, offlineSegments, imdbId, seasonNumber, episodeNumber, isMovie)
     }
     var castMessage by remember(source) { mutableStateOf<String?>(null) }
     val loadStartedAt = remember(source) { android.os.SystemClock.elapsedRealtime() }
@@ -341,7 +342,8 @@ internal fun NativeTvSamaPlayer(
                 playing, previousCallback != null, nextCallback != null, anime, episode, source.language,
                 sleepLeft = if (sleepDeadline > 0L) (sleepDeadline - System.currentTimeMillis()).coerceAtLeast(0) else 0)
             RemoteLink.playingUrl = source.url
-            delay(250)
+            // Finer steps while a skip is near: it lands on the segment's start, not after it.
+            delay(if (countdownPrompt != null) 100 else 250)
         }
     }
     DisposableEffect(player, lifecycle) {

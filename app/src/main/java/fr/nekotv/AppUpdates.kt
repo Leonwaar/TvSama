@@ -66,12 +66,18 @@ object AppUpdates {
         if (pending != null && pending == installedHash) {
             val publication = runCatching { Instant.parse(prefs.getString("pending_publication", "")).toEpochMilli() }.getOrNull()
             if (publication != null) prefs.edit().putLong("installed_publication", publication)
+                .putLong("installed_built_at", BuildConfig.BUILT_AT_MILLIS)
                 .remove("pending_hash").remove("pending_publication").apply()
         }
-        val reference = maxOf(BuildConfig.BUILT_AT_MILLIS, prefs.getLong("installed_publication", 0))
+        // The installed release is remembered for this build only: on a PC, an older copy (another
+        // AppImage, the portable folder) shares these preferences and must still see the new version.
+        val installed = prefs.getLong("installed_publication", 0)
+            .takeIf { prefs.getLong("installed_built_at", 0) == BuildConfig.BUILT_AT_MILLIS } ?: 0
+        val reference = maxOf(BuildConfig.BUILT_AT_MILLIS, installed)
         if (!newer(release.publishedAt, Instant.ofEpochMilli(reference).toString())) return false
         if (release.digest.startsWith("sha256:") && release.digest == installedHash) {
-            prefs.edit().putLong("installed_publication", Instant.parse(release.publishedAt).toEpochMilli()).apply()
+            prefs.edit().putLong("installed_publication", Instant.parse(release.publishedAt).toEpochMilli())
+                .putLong("installed_built_at", BuildConfig.BUILT_AT_MILLIS).apply()
             return false
         }
         return true

@@ -71,6 +71,10 @@ internal fun EpisodeSegments?.autoOutro(duration: Long): IntroSegment? {
  * as the countdown appears). A segment the viewer jumped into, or declined, plays normally.
  */
 internal class SegmentCountdown(private val window: Long = 6_000) {
+    companion object {
+        /** The skip leaves this early: the position is read every 100 ms and a seek takes a moment. */
+        const val LEAD_MS = 250L
+    }
     sealed interface Outcome {
         object None : Outcome
         object Prefetch : Outcome
@@ -85,9 +89,8 @@ internal class SegmentCountdown(private val window: Long = 6_000) {
     var prompt: Prompt? = null
         private set
 
-    /** When the skip happens: the segment start, or later for one at the very start of the video. */
-    fun deadline(segment: SkipSegment): Long = if (segment.range.start >= window) segment.range.start
-        else minOf(window, segment.range.end - 1_000).coerceAtLeast(segment.range.start)
+    /** When the skip happens: right at the segment's start, never inside it (the countdown is shorter near the start). */
+    fun deadline(segment: SkipSegment): Long = segment.range.start
 
     private fun openingIntro(segment: SkipSegment) = !segment.ending && segment.range.start < 2_000
 
@@ -120,7 +123,7 @@ internal class SegmentCountdown(private val window: Long = 6_000) {
                 if (position < segment.range.end - 1_000) { handled += key; if (position < segment.range.start + window) return action }
                 continue
             }
-            if (position < deadline) {
+            if (position < deadline - LEAD_MS) {
                 if (position >= start) {
                     armed += key
                     val next = action == Outcome.NextEpisode

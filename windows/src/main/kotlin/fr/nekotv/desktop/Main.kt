@@ -89,13 +89,11 @@ fun main(args: Array<String>) {
         val title by DesktopRuntime.title
         var userFullscreen by remember { mutableStateOf(false) }
         var placementBeforePip by remember { mutableStateOf<WindowPlacement?>(null) }
-        // Leaving the player (its end, Back, its button) leaves its full screen and gives back the
-        // window as it was before playing: F11 pressed during playback does not outlive it.
-        var userFullscreenBefore by remember { mutableStateOf(false) }
-        LaunchedEffect(fullscreen) { if (fullscreen) userFullscreenBefore = userFullscreen else userFullscreen = userFullscreenBefore }
+        // F11 is the viewer's choice and lasts until F11 again: leaving the player's full screen (its
+        // button, its end, Back) gives back the window F11 left, even when F11 was pressed while playing.
         LaunchedEffect(fullscreen, userFullscreen, pip) {
             if (pip) return@LaunchedEffect
-            state.placement = if (fullscreen || userFullscreen) WindowPlacement.Fullscreen else WindowPlacement.Maximized
+            state.placement = if (WindowFullscreen.full(fullscreen, userFullscreen)) WindowPlacement.Fullscreen else WindowPlacement.Maximized
         }
         // Image dans l'image : petite fenêtre 16:9 toujours visible en bas à droite de l'écran.
         LaunchedEffect(pip) {
@@ -155,6 +153,11 @@ fun main(args: Array<String>) {
             if (current != null) key(current) { Host(current, pip) { DesktopRuntime.leavePictureInPicture() } }
         }
     }
+}
+
+/** The window is in full screen while the player asks for it, or while F11 is on. */
+internal object WindowFullscreen {
+    fun full(player: Boolean, f11: Boolean) = player || f11
 }
 
 private fun top(): ComponentActivity? = DesktopRuntime.activityStack.lastOrNull { it is ComponentActivity } as? ComponentActivity
