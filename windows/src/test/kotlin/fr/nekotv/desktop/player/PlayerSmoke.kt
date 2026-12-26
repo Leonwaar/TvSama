@@ -29,6 +29,8 @@ fun main(args: Array<String>) {
     val position = engine.currentPosition
     println("[essai] position=$position durée=${engine.duration} image=$frames")
     engine.release()
+    // Sortir pendant que libVLC se ferme encore peut bloquer le processus sous Windows.
+    engine.awaitReleased(15_000)
     // La lecture doit avancer (au moins 2 s lues) et sortir des images : le son seul est un échec.
     exitProcess(if (position >= 2_000 && frames) 0 else 1)
 }

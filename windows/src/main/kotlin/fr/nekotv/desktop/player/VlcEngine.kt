@@ -313,13 +313,21 @@ class VlcEngine(audioBoost: Boolean) {
     fun selectText(id: Int) { player.submit { player.subpictures().setTrack(id) } }
     fun disableText() { player.submit { player.subpictures().setTrack(-1) } }
 
+    @Volatile private var releaser: Thread? = null
+
+    /**
+     * Waits for libVLC to finish closing. A process that exits while libVLC is still closing can
+     * hang under Windows; the app does not need this (the JVM waits for the thread before it ends).
+     */
+    fun awaitReleased(timeoutMs: Long) { releaser?.join(timeoutMs) }
+
     fun release() {
         if (released) return
         released = true
         fr.nekotv.desktop.PlaybackGuard.stopped()
         listeners.clear()
         val p = player
-        Thread({ runCatching { p.controls().stop() }; runCatching { p.release() } }, "tvsama-vlc-release").start()
+        releaser = Thread({ runCatching { p.controls().stop() }; runCatching { p.release() } }, "tvsama-vlc-release").also { it.start() }
         frame.value = null
         EventQueue.invokeLater { while (shown.isNotEmpty()) shown.removeFirst().close() }
     }
