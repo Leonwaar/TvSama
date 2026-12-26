@@ -41,6 +41,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
@@ -199,9 +201,13 @@ fun DesktopPlayerView(
             val aspect = if (engine.videoWidth > 0 && engine.videoHeight > 0) engine.videoWidth.toFloat() / engine.videoHeight else sw / sh
             var dw = this.size.width; var dh = dw / aspect
             if (dh > this.size.height) { dh = this.size.height; dw = dh * aspect }
-            drawImage(image, srcOffset = IntOffset.Zero, srcSize = IntSize(image.width, image.height),
-                dstOffset = IntOffset(((this.size.width - dw) / 2).toInt(), ((this.size.height - dh) / 2).toInt()),
-                dstSize = IntSize(dw.toInt(), dh.toInt()), filterQuality = FilterQuality.Low)
+            // L'image Skia du lecteur, dessinée sans copie (voir VlcEngine.frame).
+            val left = ((this.size.width - dw) / 2).toInt().toFloat(); val top = ((this.size.height - dh) / 2).toInt().toFloat()
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawImageRect(image, org.jetbrains.skia.Rect.makeWH(sw, sh),
+                    org.jetbrains.skia.Rect.makeXYWH(left, top, dw.toInt().toFloat(), dh.toInt().toFloat()),
+                    org.jetbrains.skia.SamplingMode.LINEAR, null, true)
+            }
         }
         if (buffering && engine.playWhenReady) CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center).size(48.dp))
 

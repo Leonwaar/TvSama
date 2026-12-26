@@ -2,8 +2,6 @@ package fr.nekotv.desktop.player
 
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image
@@ -102,7 +100,15 @@ class VlcEngine(audioBoost: Boolean) {
         fun onError(message: String) {}
     }
 
-    val frame = mutableStateOf<ImageBitmap?>(null)
+    /**
+     * Dernière image décodée, dessinée telle quelle par l'écran du lecteur. Une seule copie native
+     * par image, rendue explicitement dès que trois plus récentes sont affichées : une image passée
+     * par toComposeImageBitmap faisait une seconde copie de 8 Mo (1080p) que seul le ramasse-miettes
+     * rendait, et la mémoire montait à plusieurs Go quand on changeait souvent de position.
+     */
+    val frame = mutableStateOf<Image?>(null)
+    /** Images envoyées à l'interface et pas encore affichées : au-delà de deux, l'image est sautée. */
+    private val pendingFrames = java.util.concurrent.atomic.AtomicInteger()
     val frameVersion = mutableLongStateOf(0L)
     @Volatile var videoWidth = 0; private set
     private val shown = ArrayDeque<Image>()
@@ -148,19 +154,21 @@ class VlcEngine(audioBoost: Boolean) {
             override fun unlock(mediaPlayer: MediaPlayer) {}
             override fun display(mediaPlayer: MediaPlayer, nativeBuffers: Array<out ByteBuffer>, format: BufferFormat, displayWidth: Int, displayHeight: Int) {
                 if (released) return
+                // L'interface est en retard (rafale d'images après un changement de position, fenêtre
+                // occupée) : l'image est sautée plutôt que mise en file avec ses 8 Mo.
+                if (pendingFrames.get() >= 2) return
                 val buffer = nativeBuffers[0]
                 val size = format.width * format.height * 4
                 if (bytes.size != size) bytes = ByteArray(size)
                 buffer.rewind(); buffer.get(bytes, 0, size); buffer.rewind()
                 val image = Image.makeRaster(ImageInfo(format.width, format.height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), bytes, format.width * 4)
-                val bitmap = image.toComposeImageBitmap()
+                pendingFrames.incrementAndGet()
                 EventQueue.invokeLater {
+                    pendingFrames.decrementAndGet()
                     if (released) { image.close(); return@invokeLater }
-                    // Les pixels natifs de chaque image sont rendus dès qu'elle n'est plus affichée,
-                    // sans attendre le ramasse-miettes (sinon des centaines de Mo s'accumulent).
                     shown.addLast(image)
                     while (shown.size > 3) shown.removeFirst().close()
-                    frame.value = bitmap
+                    frame.value = image
                     frameVersion.longValue++
                     if (!firstFrame) { firstFrame = true; listeners.forEach { it.onFirstFrame() } }
                 }
