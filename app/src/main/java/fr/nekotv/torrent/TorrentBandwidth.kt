@@ -25,9 +25,17 @@ internal object TorrentBandwidth {
         else -> (previous * 4 + peak) / 5
     }
 
-    fun record(prefs: SharedPreferences?, peakBytesPerSecond: Long) {
+    /** Below this many peers at once, a slow torrent is the swarm's limit, not the connection's. */
+    internal const val PEERS_FOR_A_SLOWER_CONNECTION = 10
+
+    /** Whether a reading lowers the estimate: only a well-shared torrent can show the connection is slower. */
+    internal fun learns(previous: Long, peak: Long, peers: Int) = previous <= 0 || peak > previous || peers >= PEERS_FOR_A_SLOWER_CONNECTION
+
+    fun record(prefs: SharedPreferences?, peakBytesPerSecond: Long, peers: Int = PEERS_FOR_A_SLOWER_CONNECTION) {
         prefs ?: return
         if (peakBytesPerSecond < MIN_SAMPLE) return
-        prefs.edit().putLong(PREF, blend(prefs.getLong(PREF, -1L), peakBytesPerSecond)).apply()
+        val previous = prefs.getLong(PREF, -1L)
+        if (!learns(previous, peakBytesPerSecond, peers)) return
+        prefs.edit().putLong(PREF, blend(previous, peakBytesPerSecond)).apply()
     }
 }

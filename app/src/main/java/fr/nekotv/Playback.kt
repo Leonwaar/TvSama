@@ -117,8 +117,9 @@ internal fun NativeTvSamaPlayer(
     var durationApproved by remember(source, anime?.tag) { mutableStateOf(live || anime?.tag !in listOf("Film", "Série")) }
     var durationRejected by remember(source) { mutableStateOf(false) }
     var playbackSampleConfirmed by remember(source) { mutableStateOf(false) }
-    LaunchedEffect(imdbId, seasonNumber, episodeNumber, isMovie, offlineSegments) {
-        segments = offlineSegments ?: fetchSegments(imdbId, seasonNumber, episodeNumber, isMovie)
+    // Kept from one source to the next; asked again on a switch when none came (timeout, busy network).
+    LaunchedEffect(imdbId, seasonNumber, episodeNumber, isMovie, offlineSegments, source.url) {
+        segments = segmentsFor(segments, offlineSegments, imdbId, seasonNumber, episodeNumber, isMovie)
     }
     var castMessage by remember(source) { mutableStateOf<String?>(null) }
     val castContext = remember(context) { castContextOrNull(context) }
@@ -438,7 +439,8 @@ internal fun NativeTvSamaPlayer(
                 if (casting) remote?.isPlaying == true else playing, previousCallback != null, nextCallback != null, anime, episode, source.language,
                 sleepLeft = if (sleepDeadline > 0L) (sleepDeadline - System.currentTimeMillis()).coerceAtLeast(0) else 0)
             RemoteLink.playingUrl = source.url
-            delay(250)
+            // Finer steps while a skip is near: it lands on the segment's start, not after it.
+            delay(if (countdownPrompt != null) 100 else 250)
         }
     }
     DisposableEffect(player, lifecycle) {
@@ -850,7 +852,7 @@ internal fun NativeTvSamaPlayer(
                 }
                 fun highlightControls(view: android.view.View) {
                     if (view !== this && view.isClickable && view.isFocusable)
-                        view.setBackgroundResource(if (view.id in roundTransportButtons) R.drawable.player_round_focus else R.drawable.player_control_focus)
+                        view.setBackgroundResource(R.drawable.player_control_focus)
                     if (view is android.view.ViewGroup) for (index in 0 until view.childCount) highlightControls(view.getChildAt(index))
                 }
                 highlightControls(this)
@@ -1083,5 +1085,3 @@ internal fun isTransientNetworkError(code: Int) = code in setOf(
     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
     PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
 
-internal val roundTransportButtons = setOf(androidx.media3.ui.R.id.exo_rew_with_amount,
-    androidx.media3.ui.R.id.exo_ffwd_with_amount, androidx.media3.ui.R.id.exo_play_pause)

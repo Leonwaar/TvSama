@@ -35,6 +35,20 @@ internal const val SHORT_PROGRAM_ERROR = "Ce serveur ne propose qu’un court ex
 internal const val UNKNOWN_PROGRAM_ERROR = "La durée de ce lecteur n’est pas vérifiable. Recherche d’un autre lecteur."
 internal val OFFLINE_PROVIDERS = setOf("Téléchargement", "Torrent hors ligne")
 
+/** The loading screen's step: finding peers, the first piece, then the few seconds kept ahead. */
+internal fun torrentStepLabel(progress: fr.nekotv.torrent.TorrentSession.StartProgress): String = when (progress.step) {
+    fr.nekotv.torrent.TorrentSession.StartProgress.Step.Peers -> "Recherche des pairs…"
+    fr.nekotv.torrent.TorrentSession.StartProgress.Step.Start -> "Réception du début de la vidéo…"
+    fr.nekotv.torrent.TorrentSession.StartProgress.Step.Buffer -> "Mise en réserve · ${(progress.fraction * 100).toInt()} %"
+}
+
+/** "VF · 1,3 Mo/s · 5 pairs · 12 s": the speed once data flows, so a slow swarm is visible. */
+internal fun torrentStepDetails(progress: fr.nekotv.torrent.TorrentSession.StartProgress, language: String, seconds: Int): String {
+    val rate = progress.rate.takeIf { it > 0 }?.let { if (it >= 1_000_000) "%.1f Mo/s".format(java.util.Locale.FRANCE, it / 1_000_000.0) else "${it / 1000} Ko/s" }
+    val peers = progress.peers.takeIf { it > 0 }?.let { if (it == 1) "1 pair" else "$it pairs" }
+    return listOfNotNull("Version $language", rate, peers, "${seconds} s").joinToString(" · ")
+}
+
 /** Shown while a torrent connects: it gathers peers before the first image, unlike a site's stream. */
 internal const val TORRENT_WAIT_NOTICE = "Un torrent met plus de temps à démarrer qu’une source classique : il cherche d’abord des pairs."
 internal fun isOfflinePlayback(source: VideoSource) = source.provider in OFFLINE_PROVIDERS ||
@@ -220,7 +234,9 @@ fun TvSamaPlayer(
             resolving = true; failure = null
             try {
                 torrentSession.startSession()
-                val localUrl = torrentSession.addTorrent(source.url, source.fileIndex)
+                val runtime = if (isMovie) fr.nekotv.torrent.StreamQualityPicker.runtimeSeconds("Film", emptyList())
+                    else fr.nekotv.torrent.StreamQualityPicker.runtimeSeconds(anime?.tag ?: "Série", anime?.genres.orEmpty())
+                val localUrl = torrentSession.addTorrent(source.url, source.fileIndex, runtimeSeconds = runtime)
                 if (localUrl != null) {
                     torrentSource = source.copy(
                         url = localUrl,
@@ -254,11 +270,14 @@ fun TvSamaPlayer(
             LaunchedEffect(torrentSession) {
                 while (true) { delay(1_000); elapsedSeconds++ }
             }
+            val progress by torrentSession.startProgress.collectAsState()
             Box(modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(color = Accent)
-                    Text("Connexion au torrent…", color = Color.White)
-                    Text("Version ${source.language} · ${elapsedSeconds}s", color = Color.White.copy(alpha = 0.7f))
+                    if (progress.step == fr.nekotv.torrent.TorrentSession.StartProgress.Step.Buffer)
+                        CircularProgressIndicator(progress = { progress.fraction }, color = Accent)
+                    else CircularProgressIndicator(color = Accent)
+                    Text(torrentStepLabel(progress), color = Color.White)
+                    Text(torrentStepDetails(progress, source.language, elapsedSeconds), color = Color.White.copy(alpha = 0.7f))
                     Text(TORRENT_WAIT_NOTICE, color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(max = 420.dp))
                     OutlinedButton(onClick = onBack) { Text("Annuler") }
@@ -387,6 +406,21 @@ internal fun android.view.View?.isInside(parent: android.view.View): Boolean {
 }
 
 /** Play/pause and ±seconds are drawn as circles: their focus mark is a ring, not a square plate. */
+
+/**
+ * Skip timecodes of the playing episode: the download's own, those already found (they stay when
+ * the viewer switches source), or IntroDB's. Logged, so a missing « Passer l'intro » can be traced.
+ */
+internal suspend fun segmentsFor(current: EpisodeSegments?, offline: EpisodeSegments?, imdbId: String?, season: Int, episode: Int,
+    movie: Boolean, fetch: suspend (String?, Int, Int, Boolean) -> EpisodeSegments? = ::fetchSegments): EpisodeSegments? {
+    offline?.let { return it }
+    current?.let { return it }
+    val found = fetch(imdbId, season, episode, movie)
+    crashLog("Lecteur", "Repères ${imdbId ?: "sans IMDb"} " + (if (movie) "film" else "S${season}E$episode") + " : " +
+        (found?.let { listOfNotNull(it.intro?.let { r -> "intro ${r.start / 1000}–${r.end / 1000} s" }, it.outro?.let { r -> "générique ${r.start / 1000} s" })
+            .ifEmpty { listOf("rien à passer") }.joinToString(", ") } ?: "aucun"), null)
+    return found
+}
 
 internal fun countdownLabel(prompt: SegmentCountdown.Prompt) = when {
     prompt.nextEpisode -> "Épisode suivant dans ${prompt.secondsLeft} s"
