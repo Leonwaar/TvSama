@@ -20,19 +20,27 @@ object HorizontalScroll {
     private const val LEFT = 4
     private const val RIGHT = 5
 
-    /** Le cran de molette d'un clic de défilement horizontal, ou null pour tout autre évènement. */
-    internal fun wheelFor(event: AWTEvent): MouseWheelEvent? {
-        if (event !is MouseEvent || event is MouseWheelEvent || event.id != MouseEvent.MOUSE_PRESSED) return null
-        val rotation = when (event.button) { LEFT -> -1; RIGHT -> 1; else -> return null }
-        return MouseWheelEvent(event.component, MouseEvent.MOUSE_WHEEL, event.`when`, InputEvent.SHIFT_DOWN_MASK,
-            event.x, event.y, event.xOnScreen, event.yOnScreen, 0, false, MouseWheelEvent.WHEEL_UNIT_SCROLL, 1,
-            rotation, rotation.toDouble())
-    }
+    /** Sens du cran (-1 gauche, 1 droite) pour l'appui d'un bouton de défilement horizontal, sinon null. */
+    internal fun rotation(id: Int, button: Int): Int? =
+        if (id != MouseEvent.MOUSE_PRESSED) null else when (button) { LEFT -> -1; RIGHT -> 1; else -> null }
 
     /** Les autres moitiés du clic (relâchement, clic) disparaissent : ce n'était pas un bouton. */
-    internal fun swallowed(event: AWTEvent): Boolean = event is MouseEvent && event !is MouseWheelEvent &&
-        (event.button == LEFT || event.button == RIGHT) &&
-        event.id in setOf(MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED, MouseEvent.MOUSE_CLICKED)
+    internal fun swallowed(id: Int, button: Int): Boolean = (button == LEFT || button == RIGHT) &&
+        id in setOf(MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED, MouseEvent.MOUSE_CLICKED)
+
+    /** Le cran de Maj + molette qui remplace l'appui [event] : même composant, même position. */
+    internal fun wheel(event: MouseEvent, rotation: Int): MouseWheelEvent =
+        MouseWheelEvent(event.component, MouseEvent.MOUSE_WHEEL, event.`when`, InputEvent.SHIFT_DOWN_MASK,
+            event.x, event.y, event.xOnScreen, event.yOnScreen, 0, false, MouseWheelEvent.WHEEL_UNIT_SCROLL, 1,
+            rotation, rotation.toDouble())
+
+    internal fun wheelFor(event: AWTEvent): MouseWheelEvent? {
+        if (event !is MouseEvent || event is MouseWheelEvent) return null
+        return rotation(event.id, event.button)?.let { wheel(event, it) }
+    }
+
+    internal fun swallowed(event: AWTEvent): Boolean =
+        event is MouseEvent && event !is MouseWheelEvent && swallowed(event.id, event.button)
 
     fun install() {
         if (Toolkit.getDefaultToolkit().javaClass.name != "sun.awt.X11.XToolkit") return
