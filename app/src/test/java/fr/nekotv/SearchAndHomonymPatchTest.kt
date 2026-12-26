@@ -271,6 +271,16 @@ class SearchAndHomonymPatchTest {
     }
 
     @Test
+    fun aLateSeasonPageKeepsTheSeriesYearItNames() {
+        // Wiflix dates "Doctor Who (2005) - Saison 13" 2021: sixteen years after the series began.
+        val series = Anime("Doctor Who", "Série", emptyList(), "57243", provider = "Frembed", year = 2005)
+        assertEquals(2005, editionYear(series, series.copy(title = "Doctor Who (2005) - Saison 13", year = 2021, provider = "Wiflix")))
+        assertEquals(2024, editionYear(series, series.copy(title = "Doctor Who (2024) - Saison 2", year = 2025, provider = "Wiflix")))
+        assertEquals(null, editionYear(series.copy(title = "Doctor Who (2005)"), series.copy(title = "Doctor Who (2005) - Saison 13", year = 2021)))
+        assertEquals(2021, editionYear(series, series.copy(title = "Doctor Strange (2005) - Saison 1", year = 2021)))
+    }
+
+    @Test
     fun seasonHintSurvivesSavedSearchCards() {
         val reference = MediaReference("AnimeSite", "opaque-123", "Série", seasonHint = 4)
         val card = Anime("Saiki Kusuo", "Série", emptyList(), "opaque-123", provider = "AnimeSite", references = listOf(reference))

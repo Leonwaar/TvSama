@@ -26,4 +26,14 @@ class WheelScrollTest {
     @Test fun uneRangeeInverseeInverseLeSens() {
         assertEquals(-1f, wheelDelta(1f, 0f, shift = false, reverse = true))
     }
+
+    @Test fun unGesteDuPaveTourneLeCarrouselDUnePageSeulement() {
+        val wheel = PageWheel()
+        // Un balayage : une rafale de petits crans, rapprochés.
+        val steps = (0 until 12).map { wheel.feed(.4f, 1_000L + it * 16) }
+        assertEquals(listOf(1), steps.filter { it != 0 })
+        // Après une pause, le geste suivant tourne encore d'une page, dans son sens.
+        assertEquals(-1, wheel.feed(-1f, 2_000L))
+        assertEquals(0, wheel.feed(-1f, 2_016L))
+    }
 }

@@ -237,15 +237,18 @@ internal fun artworkUrlFor(url: String, decodeWidth: Int, banner: Boolean): Stri
  * ImageView in each poster cost a view, its holder and a layout pass for every card of every row.
  */
 @Composable
-fun Artwork(url: String, title: String, modifier: Modifier = Modifier, crop: Boolean = true, isBanner: Boolean = false) {
+fun Artwork(url: String, title: String, modifier: Modifier = Modifier, crop: Boolean = true, isBanner: Boolean = false,
+    /** Hides the picture's detail (an episode not yet seen): a tiny decode, stretched smoothly. */
+    blurred: Boolean = false) {
     val context = LocalContext.current
     // Low-RAM tuning: cap the decoded bitmap to smaller dimensions and prefer RGB_565 (half the memory
     // of ARGB_8888). Banners (16:10) are decoded at 320×180, posters (2:3) at 240×360; on low-resource
     // hardware the budget is halved again. Resolved once per card, not on each recomposition.
-    val request = remember(url, isBanner) {
+    val request = remember(url, isBanner, blurred) {
         if (url.isBlank()) null else {
             val lowRam = LowResourceDevice.isLowResource(context)
-            val (decodeW, decodeH) = if (lowRam) {
+            // A blur costs nothing this way, on every Android version and on the PC: no shader, no extra pass.
+            val (decodeW, decodeH) = if (blurred) BLURRED_DECODE else if (lowRam) {
                 if (isBanner) 200 to 112 else 160 to 240
             } else if (isBanner) 320 to 180 else 240 to 360
             Triple(artworkUrlFor(com.streamflixreborn.streamflix.utils.SourceAddresses.rewrite(url), decodeW, isBanner), decodeW, decodeH)
@@ -283,6 +286,9 @@ fun Artwork(url: String, title: String, modifier: Modifier = Modifier, crop: Boo
         if (request == null || failed) Text(title.take(1).uppercase(), color = Line, fontSize = 56.sp, fontWeight = FontWeight.Bold)
     }
 }
+
+/** Decode size of a blurred picture: so few pixels that nothing in it can be made out. */
+internal val BLURRED_DECODE = 24 to 14
 
 /** Centre-crop (or fit) of [bitmap] into the drawing area, like ImageView's CENTER_CROP / FIT_CENTER. */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawArtwork(bitmap: androidx.compose.ui.graphics.ImageBitmap, crop: Boolean) {
@@ -522,6 +528,7 @@ fun TvSettings(language: String, onLanguage: (String) -> Unit, autoplay: Boolean
     var autoDim by remember { mutableStateOf(prefs.getBoolean("pause_dimming", true)) }
     var audioBoost by remember { mutableStateOf(prefs.getBoolean("audio_boost", true)) }
     var confirmReset by remember { mutableStateOf(false) }
+    var blurStills by remember { mutableStateOf(prefs.getBoolean(BLUR_STILLS, false)) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var historyMessage by remember { mutableStateOf("") }
     fun restoreHistory() {
@@ -551,7 +558,7 @@ fun TvSettings(language: String, onLanguage: (String) -> Unit, autoplay: Boolean
                         RemoteLink.resetPreferences(context)
                         timer.configure(0)
                         startup = "Accueil"; density = "Confort"; motion = true; subtitles = true
-                        sleepMinutes = 0; showUnavailable = true; autoDim = true; audioBoost = true
+                        sleepMinutes = 0; showUnavailable = true; autoDim = true; audioBoost = true; blurStills = false
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { historyMessage = e.message.orEmpty() }
                 }
@@ -621,6 +628,9 @@ fun TvSettings(language: String, onLanguage: (String) -> Unit, autoplay: Boolean
             }
             SettingRow("Fond", "") {
                 SettingChoice(listOf("Sombre", "Noir"), if (oled) "Noir" else "Sombre") { oled = it == "Noir"; save("oled", oled) }
+            }
+            SettingRow("Flouter l’aperçu", "Image des épisodes pas encore vus.", inline = true) {
+                SettingToggle(blurStills) { blurStills = it; save(BLUR_STILLS, it) }
             }
             SettingRow("Animations", "", inline = true) {
                 SettingToggle(motion) { motion = it; save("motion", it) }

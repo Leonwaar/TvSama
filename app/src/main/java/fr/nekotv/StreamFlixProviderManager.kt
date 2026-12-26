@@ -1615,12 +1615,22 @@ internal fun interleaveReferences(references: List<MediaReference>): List<MediaR
 internal fun referenceMatchesSeason(reference: MediaReference, seriesTitle: String, seasonNumber: Int): Boolean =
     (reference.seasonHint ?: CatalogIdentity.seasonNumber(reference.id.replace('-', ' ').replace('_', ' '), seriesTitle))
         ?.let { it == seasonNumber } ?: true
-internal fun editionYear(expected: Anime, loaded: Anime): Int? =
-    CatalogIdentity.effectiveYear(loaded).takeUnless {
-        expected.tag == "Série" && loaded.tag == "Série" &&
-            CatalogIdentity.seasonNumber(loaded.title, expected.title) != null &&
-            CatalogIdentity.title(loaded.title) == CatalogIdentity.title(expected.title)
-    }
+/**
+ * Year that tells a series edition apart. A season page carries the year that season aired, not
+ * the series' own: it is ignored, unless the page names the series' year in its title.
+ */
+internal fun editionYear(expected: Anime, loaded: Anime): Int? {
+    val year = CatalogIdentity.effectiveYear(loaded)
+    if (expected.tag != "Série" || loaded.tag != "Série" || CatalogIdentity.seasonNumber(loaded.title, expected.title) == null) return year
+    val series = CatalogIdentity.seriesTitle(loaded.title)
+    val wanted = CatalogIdentity.seriesTitle(expected.title)
+    if (CatalogIdentity.title(series) == CatalogIdentity.title(wanted)) return null
+    // "Doctor Who (2005) - Saison 13" is dated 2021, when that season aired: it belongs to the series of 2005.
+    val named = seriesYearInTitle.find(series)?.groupValues?.get(1)?.toIntOrNull() ?: return year
+    val bare = series.replace(seriesYearInTitle, "").trim()
+    return if (CatalogIdentity.title(bare) == CatalogIdentity.title(wanted.replace(seriesYearInTitle, "").trim())) named else year
+}
+private val seriesYearInTitle = Regex("""\s*[(\[]\s*((?:19|20)\d{2})\s*[)\]]\s*$""")
 internal fun sourceFailureStatus(message: String?): String = when {
     Regex("(?i)captcha|cloudflare|validation|à valider|accès protégé|antibot").containsMatchIn(message.orEmpty()) ->
         "⚠ Validation du site requise · ouvrez « Ouvrir le site »"

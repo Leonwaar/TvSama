@@ -43,6 +43,11 @@ fun main(args: Array<String>) {
             Thread.sleep(250)
         }
         val status = handle.status()
+        handle.torrentFile()?.let { info ->
+            val files = info.files()
+            println("[sonde] morceaux de ${info.pieceLength() / 1024} Ko × ${info.numPieces()} ; fichiers : " +
+                (0 until files.numFiles()).joinToString { "${it}=${files.fileName(it)} (${files.fileSize(it) shr 20} Mo)" })
+        }
         println("[sonde] ${magnet.substringAfter("btih:").take(12)} : premier pair ${if (firstPeer < 0) "aucun" else "${firstPeer / 1000.0} s"}, " +
             "métadonnées ${if (metadata < 0) "non" else "${metadata / 1000.0} s"}, pairs max $peak, sources ${status.numSeeds()}, " +
             "DHT ${manager.dhtNodes()} nœuds, téléchargé ${status.totalPayloadDownload()} octets de contenu")
