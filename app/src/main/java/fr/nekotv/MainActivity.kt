@@ -2232,7 +2232,7 @@ private fun FeaturedCarousel(titles: List<Anime>, wide: Boolean, onOpen: (Anime)
     }
     Column {
         HorizontalPager(state = pager, key = { "${titles[it].provider}|${titles[it].id}" },
-            modifier = Modifier.fillMaxWidth()) { index ->
+            modifier = Modifier.fillMaxWidth().horizontalPageWheel { move(it) }) { index ->
             Box(Modifier.graphicsLayer {
                 val distance = kotlin.math.abs((pager.currentPage - index) + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
                 alpha = 1f - distance * 0.12f
@@ -2306,6 +2306,9 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
         listState.scrollToItem(index.coerceAtLeast(0))
     }
     val context = LocalContext.current
+    // Each episode's still, whichever copy (site, version) brought it.
+    val stills = remember(episodes) { episodeStills(episodes) }
+    val blurStills = remember { context.getSharedPreferences("tvsama_settings", 0).getBoolean(BLUR_STILLS, false) }
     // When each season came out, from TMDb (one request per series, kept a week).
     val seasonDates by produceState(emptyMap<Int, String>(), anime.tmdbId, anime.id, anime.imdbId) {
         if (anime.tag != "Série") return@produceState
@@ -2315,11 +2318,10 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Épisodes", style = MaterialTheme.typography.titleLarge)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WheelLazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(seasons, key = { it }) { number -> Action(SeasonDates.chip(number, seasonDates[number]), selected = season == number) { season = number } } }
-            val current = season
-            if (onDownloadSeason != null && current != null) Action(if (current == 0) "↓ Tous les spéciaux" else "↓ Toute la saison $current") { onDownloadSeason(current) }
-        }
+        // On its own line, above the seasons: the season row keeps the whole width.
+        val current = season
+        if (onDownloadSeason != null && current != null) Action(if (current == 0) "↓ Tous les spéciaux" else "↓ Toute la saison $current") { onDownloadSeason(current) }
+        WheelLazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(seasons, key = { it }) { number -> Action(SeasonDates.chip(number, seasonDates[number]), selected = season == number) { season = number } } }
         SeasonDates.upcoming(season?.let { seasonDates[it] })?.let { Text(it, color = Muted, fontSize = 13.sp) }
         WheelLazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), reverseLayout = reverseLayout) {
             items(seasonEntries, key = { "${it.seasonNumber}|${it.number}" }) { entry ->
@@ -2335,7 +2337,9 @@ private fun EpisodePicker(anime: Anime, library: LibraryStore, selected: Episode
                     }
                     .clickable { onChoose(entry) }.padding(4.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Box(Modifier.fillMaxWidth().height(120.dp)) {
-                        Artwork(entry.poster.ifBlank { fallbackPoster }, entry.title, Modifier.fillMaxSize())
+                        val still = stills["${entry.seasonNumber}|${entry.number}"]
+                        Artwork(still ?: fallbackPoster, entry.title, Modifier.fillMaxSize(), isBanner = still != null,
+                            blurred = blurStills && still != null && library.fraction(anime, entry) < 1f)
                     }
                     Text(if (entry.seasonNumber == 0) "Spécial ${entry.number}" else "S${entry.seasonNumber} · Épisode ${entry.number}", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Text(episodeDisplayTitle(entry), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2386,6 +2390,13 @@ private fun PersonalSources(onPlay: (VideoSource) -> Unit) {
         else { entries = entries + "${name.trim()}|${url.trim()}"; prefs.edit().putString("items", entries.joinToString("\n")).apply(); showAdd = false; name = ""; url = ""; error = "" }
     }) { Text("Ajouter") } }, dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Annuler") } })
 }
+
+/** Réglage « Flouter l'aperçu » : l'image des épisodes pas encore vus est floutée. */
+internal const val BLUR_STILLS = "blur_stills"
+
+/** "season|number" → the first still any copy of that episode carries. */
+internal fun episodeStills(episodes: List<Episode>): Map<String, String> =
+    episodes.filter { it.poster.isNotBlank() }.groupBy { "${it.seasonNumber}|${it.number}" }.mapValues { it.value.first().poster }
 
 /** Home poster windows: enough for the first screens, then 24 more each time the end nears. */
 internal const val HOME_FIRST_WINDOW = 30

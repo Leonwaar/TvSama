@@ -68,6 +68,16 @@ class SeriesCanonTest {
         assertTrue("un épisode pas encore diffusé n'est pas proposé", done.episodes.none { it.seasonNumber == 14 })
     }
 
+    @Test fun anEpisodeASitePublishedWithoutAStillGetsTheListOne() {
+        val still = "https://episodes.metahub.space/tt0436992/1/2/w780.jpg"
+        val listed = SeriesCanon.parseMeta(meta.replace(""""name":"The End of the World",""", """"name":"The End of the World","thumbnail":"$still","""))!!
+        val own = episode(1, 1).copy(poster = "https://site/own.jpg")
+        val site = Anime("Doctor Who", "Série", listOf(own, episode(1, 2), episode(1, 2, "VOSTFR")), "s", year = 2005)
+        val done = SeriesCanon.complete(site, listed, today = "2026-12-25")
+        assertEquals("l'image du site reste", own.poster, done.episodes.first { it.id == own.id }.poster)
+        assertEquals(listOf(still, still), done.episodes.filter { it.seasonNumber == 1 && it.number == 2 }.map { it.poster })
+    }
+
     @Test fun aSiteThatCountsFromTheFirstEpisodeKeepsItsOwnSeasons() {
         val absolute = Anime("Doctor Who", "Série", (1..40).map { episode(1, it) }, "s", year = 2005)
         assertEquals(absolute, SeriesCanon.complete(absolute, entry))

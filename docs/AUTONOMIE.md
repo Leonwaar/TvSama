@@ -118,6 +118,11 @@ et un torrent daté hors de la diffusion de la série est écarté. Aucun nom de
 dans le code : la règle vaut pour toutes. Si Cinemeta disparaît, la fiche revient aux seules
 saisons publiées par les sites.
 
+Une page de saison est datée de la diffusion de cette saison, pas du début de la série : son année
+ne sert pas à écarter une édition, sauf si la page nomme l'année de la série (« Doctor Who (2005) -
+Saison 13 », de 2021, reste dans la série de 2005). La liste officielle prête aussi son image à
+chaque épisode qu'un site publie sans aperçu (`SeriesCanon.complete`).
+
 ### Identification du navigateur
 
 Les requêtes utilisent l'identité du vrai moteur web de l'appareil (WebView d'Android, Chromium de

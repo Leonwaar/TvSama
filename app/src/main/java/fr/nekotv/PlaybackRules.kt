@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.MimeTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +34,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal const val SHORT_PROGRAM_ERROR = "Ce serveur ne propose qu’un court extrait. Recherche d’un autre lecteur."
 internal const val UNKNOWN_PROGRAM_ERROR = "La durée de ce lecteur n’est pas vérifiable. Recherche d’un autre lecteur."
 internal val OFFLINE_PROVIDERS = setOf("Téléchargement", "Torrent hors ligne")
+
+/** Shown while a torrent connects: it gathers peers before the first image, unlike a site's stream. */
+internal const val TORRENT_WAIT_NOTICE = "Un torrent met plus de temps à démarrer qu’une source classique : il cherche d’abord des pairs."
 internal fun isOfflinePlayback(source: VideoSource) = source.provider in OFFLINE_PROVIDERS ||
     source.url.startsWith("file:") || source.url.startsWith("content:")
 
@@ -255,6 +259,8 @@ fun TvSamaPlayer(
                     CircularProgressIndicator(color = Accent)
                     Text("Connexion au torrent…", color = Color.White)
                     Text("Version ${source.language} · ${elapsedSeconds}s", color = Color.White.copy(alpha = 0.7f))
+                    Text(TORRENT_WAIT_NOTICE, color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(max = 420.dp))
                     OutlinedButton(onClick = onBack) { Text("Annuler") }
                 }
             }

@@ -44,6 +44,9 @@ fun main(args: Array<String>): Unit = runBlocking {
         println("[références] ${details.references.joinToString { "${it.provider}:${it.tag}:${it.seasonHint}:${it.id.takeLast(60)}" }}")
         args.getOrNull(2)?.let { wanted ->
             val (season, number) = wanted.split(':').map(String::toInt)
+            details.episodes.filter { it.seasonNumber == season }.sortedBy { it.number }.forEach {
+                println("  [S${season}E${it.number}] ${it.title.take(50)} | ${it.language} | id=${it.id.take(70)} | aperçu=${it.poster.isNotBlank()}")
+            }
             val episode = details.episodes.first { it.seasonNumber == season && it.number == number }
             println("[épisode] ${episode.title} id=${episode.id}")
             val imdb = SeriesCanon.parts(episode.id)?.first ?: details.imdbId

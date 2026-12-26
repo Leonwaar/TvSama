@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -128,6 +129,49 @@ private class WheelGlide(private val state: ScrollableState) {
             remaining = 0f
         }
     }
+}
+
+/**
+ * Défilement page par page (carrousel) : un geste horizontal du pavé, ou un cran de Maj + molette,
+ * tourne d'une page ; les crans qui suivent dans le même geste sont absorbés.
+ */
+fun Modifier.horizontalPageWheel(onStep: (Int) -> Unit): Modifier = composed {
+    val step by androidx.compose.runtime.rememberUpdatedState(onStep)
+    val wheel = remember { PageWheel() }
+    pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type != PointerEventType.Scroll || event.keyboardModifiers.isCtrlPressed) continue
+                val change = event.changes.firstOrNull() ?: continue
+                if (change.isConsumed) continue
+                val delta = wheelDelta(change.scrollDelta.x, change.scrollDelta.y, event.keyboardModifiers.isShiftPressed, false)
+                if (delta == 0f) continue
+                change.consume()
+                wheel.feed(delta, change.uptimeMillis).takeIf { it != 0 }?.let { step(it) }
+            }
+        }
+    }
+}
+
+/** Un geste = une page : il compte jusqu'à un cran, puis attend une pause de [GAP_MS] pour repartir. */
+internal class PageWheel {
+    private var sum = 0f
+    private var lastAt = Long.MIN_VALUE
+    private var armed = true
+
+    fun feed(delta: Float, at: Long): Int {
+        if (lastAt == Long.MIN_VALUE || at - lastAt > GAP_MS) { sum = 0f; armed = true }
+        lastAt = at
+        if (!armed) return 0
+        if (sum != 0f && (sum > 0) != (delta > 0)) sum = 0f
+        sum += delta
+        if (abs(sum) < 1f) return 0
+        armed = false
+        return if (sum > 0) 1 else -1
+    }
+
+    companion object { const val GAP_MS = 300L }
 }
 
 /** horizontalScroll avec les gestes horizontaux de la souris (voir [horizontalWheel]). */

@@ -158,6 +158,11 @@ internal object SeriesCanon {
             episodes.maxOf { it.number } <= count + SITE_EXTRA_EPISODES
         }
         if (!consistent) return anime
+        // The list's still for each episode a site published without one (specials keep the sites' numbering).
+        val stills = entry.videos.filter { it.season > 0 && !it.thumbnail.isNullOrBlank() }.associate { (it.season to it.episode) to it.thumbnail!! }
+        val illustrated = anime.episodes.map { ep ->
+            if (ep.poster.isNotBlank() || ep.seasonNumber == 0) ep else stills[ep.seasonNumber to ep.number]?.let { ep.copy(poster = it) } ?: ep
+        }
         val present = anime.episodes.map { it.seasonNumber to it.number }.toSet()
         val siteSpecials = anime.episodes.any { it.seasonNumber == 0 }
         val added = entry.videos.filter { v ->
@@ -166,9 +171,9 @@ internal object SeriesCanon {
             Episode(if (v.season == 0 && v.name.isNotBlank()) v.name else "Épisode ${v.episode}", "", emptyList(),
                 "$PREFIX${entry.imdb}:${v.season}:${v.episode}", v.episode, v.season, v.thumbnail.orEmpty(), "UNKNOWN")
         }
-        if (added.isEmpty()) return if (anime.imdbId == null) anime.copy(imdbId = entry.imdb) else anime
+        if (added.isEmpty()) return anime.copy(imdbId = anime.imdbId ?: entry.imdb, episodes = illustrated)
         return anime.copy(imdbId = anime.imdbId ?: entry.imdb,
-            episodes = (anime.episodes + added).sortedWith(compareBy<Episode> { it.seasonNumber }.thenBy { it.number }))
+            episodes = (illustrated + added).sortedWith(compareBy<Episode> { it.seasonNumber }.thenBy { it.number }))
     }
 
     /** "canon:tt0436992:0:12" → (tt0436992, 0, 12). */
