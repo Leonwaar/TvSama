@@ -66,6 +66,7 @@ fun main(args: Array<String>) {
     DesktopRuntime.executable = System.getProperty("jpackage.app-path")?.let(::File)
         ?: ProcessHandle.current().info().command().map(::File).orElse(null)
     DesktopIntegration.install()
+    HorizontalScroll.install() // pavé tactile : geste horizontal sous Linux
     fr.nekotv.desktop.web.JcefWeb.install()
     if (!Paths.isWindows() && System.getProperty("tvsama.web.early") == "true") fr.nekotv.desktop.web.JcefWeb.startBlocking()
     // Lien de liaison passé en argument (tvsama://pair/…) : même entrée que l'intent Android.
