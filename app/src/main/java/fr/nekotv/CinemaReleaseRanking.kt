@@ -26,7 +26,7 @@ internal object CinemaReleaseRanking {
         )
     }
 
-    private fun parse(film: Anime): LocalDate = runCatching { LocalDate.parse(film.firstAired) }.getOrElse { LocalDate.MAX }
+    private fun parse(film: Anime): LocalDate = isoDay(film.firstAired) ?: LocalDate.MAX
     private fun score(film: Anime): Double = kotlin.math.ln(1.0 + film.popularity.coerceAtLeast(0.0)) *
         (film.rating.coerceIn(0.0, 10.0) / 10.0) * kotlin.math.ln(1.0 + film.voteCount.coerceAtLeast(0))
 }

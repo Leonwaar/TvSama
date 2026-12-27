@@ -178,4 +178,18 @@ class TorrentLoopbackPolicyTest {
         org.junit.Assert.assertTrue(java.io.File("src/main/AndroidManifest.xml").readText()
             .contains("""android:networkSecurityConfig="@xml/network_security_config""""))
     }
+
+    @Test fun nextEpisodeOfASeasonPackStaysOnTheSameTorrent() {
+        val hash = "08ada5a7a6183aae1e09d831df6748d566095a10"
+        fun torrent(url: String, quality: String, seeders: Int, fileIndex: Int) = VideoSource("Torrentio", url, "VF", quality, "Torrentio",
+            mimeType = "application/x-bittorrent", seeders = seeders, fileIndex = fileIndex)
+        val chosen = torrent("magnet:?xt=urn:btih:$hash&tr=udp://a.example:80", "1080p", 40, 0)
+        // The same pack comes back with other trackers; a better-ranked single episode stands first.
+        val candidates = listOf(
+            torrent("magnet:?xt=urn:btih:${"1".repeat(40)}", "1080p", 300, 0),
+            torrent("magnet:?xt=urn:btih:$hash&tr=udp://b.example:6969", "1080p", 38, 1))
+        val next = choosePlaybackSource(candidates, chosen, "VF")
+        assertEquals(1, next?.fileIndex)
+        assertTrue(next!!.url.contains(hash))
+    }
 }

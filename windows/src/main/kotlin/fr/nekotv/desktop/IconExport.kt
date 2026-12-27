@@ -17,6 +17,13 @@ object IconExport {
         IconExport::class.java.getResourceAsStream("/$path")!!.use { ImageIO.read(it) }
     }
 
+    /**
+     * The window's icon, made on a thread of its own as soon as the app starts: read on the
+     * interface thread when the window opened, the PNG held it for two seconds under Wine.
+     */
+    val windowIcon: java.util.concurrent.CompletableFuture<BufferedImage> =
+        java.util.concurrent.CompletableFuture.supplyAsync { image(256) }
+
     /** Fond de l'icône : le noir du lanceur Android (tvsama_icon_background). */
     private val iconBackground = java.awt.Color(0x08, 0x0A, 0x0B)
 

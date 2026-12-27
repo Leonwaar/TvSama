@@ -159,12 +159,15 @@ internal fun NativeTvSamaPlayer(
                 if (live) setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
                     .setBufferDurationsMs(2_000, 10_000, 500, 1_000)
                     .setPrioritizeTimeOverSizeThresholds(true).build())
-                // 1–2 GB projectors: a 50 s / unbounded-bytes buffer of a 1080p stream starves the
-                // UI and the decoder; 30 s capped at 32 MB keeps playback smooth.
-                else if (LowResourceDevice.isLowResource(context)) setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(12_000, 30_000, 1_500, 3_000)
-                    .setTargetBufferBytes(32 * 1024 * 1024)
-                    .setPrioritizeTimeOverSizeThresholds(false).build())
+                // Sized to the device (PlayerBuffers): 1–2 GB projectors keep 30 s capped at 32 MB,
+                // where an unbounded 1080p buffer starved the UI and the decoder.
+                else PlayerBuffers.plan(PlayerBuffers.totalMemory(context), LowResourceDevice.isLowResource(context),
+                    torrent = source.provider == "Local Torrent").let { plan ->
+                    setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(plan.minMs, plan.maxMs, plan.playbackMs, plan.rebufferMs)
+                        .setTargetBufferBytes(plan.bytes)
+                        .setPrioritizeTimeOverSizeThresholds(false).build())
+                }
             }.build().also { allocated = it }.apply {
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setPreferredAudioLanguages(*preferredAudioLanguages(source))

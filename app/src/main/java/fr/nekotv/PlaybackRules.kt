@@ -225,12 +225,18 @@ fun TvSamaPlayer(
         var failure by remember(source.url, source.fileIndex) { mutableStateOf<String?>(null) }
         var elapsedSeconds by remember(source.url, source.fileIndex) { mutableIntStateOf(0) }
 
-        val torrentSession = remember(context, source.url, source.fileIndex) {
-            fr.nekotv.torrent.TorrentSession(context.applicationContext, LowResourceDevice.torrentPeerLimit(context))
+        // Kept between episodes of the same pack (TorrentKeeper): the next one starts with its peers,
+        // and with its start already fetched when the device had room for it. One lease per episode:
+        // the session is the same object from one episode of a pack to the next, so the effects
+        // below are keyed on the lease, not on the session.
+        val lease = remember(context, source.url, source.fileIndex) {
+            TorrentLease(source.url, fr.nekotv.torrent.TorrentKeeper.graceMs(LowResourceDevice.isLowResource(context))) {
+                fr.nekotv.torrent.TorrentSession(context.applicationContext, LowResourceDevice.torrentPeerLimit(context))
+            }
         }
-        DisposableEffect(torrentSession) { onDispose { torrentSession.stopSession() } }
+        val torrentSession = lease.session
 
-        LaunchedEffect(torrentSession) {
+        LaunchedEffect(lease) {
             resolving = true; failure = null
             try {
                 torrentSession.startSession()
@@ -267,7 +273,7 @@ fun TvSamaPlayer(
         val errorState by rememberUpdatedState(onError)
         LaunchedEffect(failure) { failure?.let(errorState) }
         if (resolving) {
-            LaunchedEffect(torrentSession) {
+            LaunchedEffect(lease) {
                 while (true) { delay(1_000); elapsedSeconds++ }
             }
             val progress by torrentSession.startProgress.collectAsState()
@@ -443,5 +449,23 @@ internal object PlaybackEnd {
         nextCopy && autoplay -> Next.COPY
         tag != "Film" && autoplay && index >= 0 && index + 1 < episodes -> Next.EPISODE
         else -> Next.LEAVE
+    }
+}
+
+/**
+ * The torrent session of one episode, taken from TorrentKeeper while it is remembered and handed
+ * back when it is forgotten (or the composition abandoned): exactly one release per acquire.
+ */
+private class TorrentLease(magnet: String, private val graceMs: Long, create: () -> fr.nekotv.torrent.TorrentSession) :
+    androidx.compose.runtime.RememberObserver {
+    val session = fr.nekotv.torrent.TorrentKeeper.acquire(magnet, create)
+    private var released = false
+    override fun onRemembered() {}
+    override fun onForgotten() = release()
+    override fun onAbandoned() = release()
+    private fun release() {
+        if (released) return
+        released = true
+        fr.nekotv.torrent.TorrentKeeper.release(session, graceMs)
     }
 }

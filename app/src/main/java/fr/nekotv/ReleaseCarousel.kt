@@ -27,7 +27,7 @@ import java.time.temporal.ChronoUnit
 
 /** A countdown on every cinema poster: before and after the release day. */
 internal fun releaseDateBadge(date: String?, today: LocalDate = LocalDate.now()): String? {
-    val release = runCatching { LocalDate.parse(date.orEmpty()) }.getOrNull() ?: return null
+    val release = isoDay(date) ?: return null
     val days = ChronoUnit.DAYS.between(today, release).toInt()
     // Showing now: a plain "Actuellement", never "since N days". Coming: the countdown.
     return when {
@@ -47,7 +47,7 @@ private val FRENCH_MONTHS = listOf("janv.", "févr.", "mars", "avr.", "mai", "ju
  */
 internal fun cinemaTimeline(rows: List<CinemaRow>, today: LocalDate = LocalDate.now()): List<Anime> {
     val films = rows.flatMap { row -> row.films.map { it to (row.title == "Prochainement") } }.distinctBy { CatalogIdentity.title(it.first.title) }
-    fun date(film: Anime) = runCatching { LocalDate.parse(film.firstAired.orEmpty()) }.getOrNull()
+    fun date(film: Anime) = isoDay(film.firstAired)
     val (coming, showing) = films.partition { (film, fromUpcoming) -> date(film)?.isAfter(today) ?: fromUpcoming }
     return showing.map { it.first }.sortedByDescending { date(it) ?: LocalDate.MIN } +
         coming.map { it.first }.sortedBy { date(it) ?: LocalDate.MAX }
@@ -189,7 +189,7 @@ internal fun ReleaseGridPage(rows: List<CinemaRow>, wide: Boolean, onBack: () ->
     val today = remember { LocalDate.now() }
     val films = remember(rows) { cinemaTimeline(rows, today) }
     val (coming, showing) = remember(films) {
-        films.partition { runCatching { LocalDate.parse(it.firstAired.orEmpty()) }.getOrNull()?.isAfter(today) == true }
+        films.partition { isoDay(it.firstAired)?.isAfter(today) == true }
     }
     val memory = remember { ScrollMemory.grid(CINEMA_GRID) { GridMemory(emptyList(), exhausted = true) } }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {

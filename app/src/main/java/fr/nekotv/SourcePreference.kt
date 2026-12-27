@@ -31,6 +31,8 @@ internal fun choosePlaybackSource(sources: List<VideoSource>, preferred: VideoSo
         ).firstOrNull()
     }
     return usable.firstOrNull { it.url == validPreference.url }
+        // Same torrent (a season pack): the kept session and its preloaded start serve it at once.
+        ?: sameTorrent(usable, validPreference)
         ?: usable.firstOrNull {
             it.provider == validPreference.provider && it.name == validPreference.name &&
                 it.serverId == validPreference.serverId && it.quality == validPreference.quality
@@ -38,4 +40,10 @@ internal fun choosePlaybackSource(sources: List<VideoSource>, preferred: VideoSo
         ?: usable.firstOrNull { it.provider == validPreference.provider && it.name == validPreference.name }
         ?: usable.firstOrNull { it.provider == validPreference.provider }
         ?: usable.firstOrNull()
+}
+
+private fun sameTorrent(sources: List<VideoSource>, preferred: VideoSource): VideoSource? {
+    if (preferred.mimeType != "application/x-bittorrent") return null
+    val hash = fr.nekotv.torrent.TorrentKeeper.infoHash(preferred.url) ?: return null
+    return sources.firstOrNull { it.mimeType == "application/x-bittorrent" && fr.nekotv.torrent.TorrentKeeper.infoHash(it.url) == hash }
 }

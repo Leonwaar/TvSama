@@ -105,7 +105,7 @@ internal object SeasonDates {
 
     /** A season still to come: "Sortie prévue le 12 mars 2027". Nothing for a season already out. */
     fun upcoming(date: String?, today: java.time.LocalDate = java.time.LocalDate.now()): String? {
-        val day = runCatching { java.time.LocalDate.parse(date.orEmpty()) }.getOrNull()?.takeIf { it.isAfter(today) } ?: return null
+        val day = isoDay(date)?.takeIf { it.isAfter(today) } ?: return null
         return "Sortie prévue le " + day.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.FRENCH))
     }
 }

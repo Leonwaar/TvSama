@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import fr.nekotv.desktop.player.ControllerState
 import fr.nekotv.desktop.player.DesktopPlayerView
 import fr.nekotv.desktop.player.MediaProxy
+import fr.nekotv.desktop.player.PlayerTicks
 import fr.nekotv.desktop.player.VlcEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -310,9 +311,11 @@ internal fun NativeTvSamaPlayer(
                 controlsVisible = visible
                 controlsCallback(visible)
             }
-            position = player.currentPosition
+            val current = player.currentPosition
+            // Shown to the second while the controls are hidden: each change recomposes the player screen.
+            position = PlayerTicks.displayed(current, position, controller.isFullyVisible)
             playbackDuration = player.duration
-            if (!prefetched && player.isPlaying && position >= 10_000 && player.totalBufferedDuration >= 15_000 &&
+            if (!prefetched && player.isPlaying && current >= 10_000 && player.totalBufferedDuration >= 15_000 &&
                 prefetchCallback != null && PlaybackCache.canPrefetch(context)) {
                 prefetched = true
                 prefetchCallback?.invoke()
@@ -327,7 +330,7 @@ internal fun NativeTvSamaPlayer(
                 autoNextCallback?.invoke()
             }
             val outcome = if (live || inPip) SegmentCountdown.Outcome.None
-                else countdown.update(position, playbackDuration, segments.skipSegments(playbackDuration), hasNext,
+                else countdown.update(current, playbackDuration, segments.skipSegments(playbackDuration), hasNext,
                     boundedSegment(segments?.postCredits, playbackDuration, true))
             countdownPrompt = countdown.prompt
             when (outcome) {
@@ -337,8 +340,8 @@ internal fun NativeTvSamaPlayer(
                 SegmentCountdown.Outcome.None -> {}
             }
             // Without a known outro, the next episode still starts when the file ends.
-            if (hasNext && playingNow && playbackDuration > 0 && position >= playbackDuration) startNext()
-            RemoteLink.playback = RemotePlayback(title, position.coerceAtLeast(0), playbackDuration.coerceAtLeast(0),
+            if (hasNext && playingNow && playbackDuration > 0 && current >= playbackDuration) startNext()
+            RemoteLink.playback = RemotePlayback(title, current.coerceAtLeast(0), playbackDuration.coerceAtLeast(0),
                 playing, previousCallback != null, nextCallback != null, anime, episode, source.language,
                 sleepLeft = if (sleepDeadline > 0L) (sleepDeadline - System.currentTimeMillis()).coerceAtLeast(0) else 0)
             RemoteLink.playingUrl = source.url

@@ -165,6 +165,14 @@ class TorrentSession(context: Context, private val peerLimit: Int,
         internal const val BUFFER_WAIT_MS = 40_000L
 
         /** Pieces to request ahead of the playhead: about 24 MB, at least 8 pieces, at most 64. */
+        /** The current file is far enough along to start fetching the next one. */
+        internal fun preloadReady(downloaded: Long, size: Long, threshold: Float): Boolean =
+            size > 0 && downloaded.toDouble() / size >= threshold
+
+        /** The next file's start buffer and tail, minus the pieces shared with the file being watched. */
+        internal fun preloadPieces(first: Int, bufferEnd: Int, head: IntRange, tail: IntRange, current: IntRange): List<Int> =
+            ((first..maxOf(bufferEnd, head.last)) + tail).distinct().filter { it !in current }
+
         internal fun readAheadWindow(piece: Int, pieceSize: Int, total: Int): IntRange {
             val count = (24L * 1024 * 1024 / pieceSize.coerceAtLeast(16 * 1024)).toInt().coerceIn(8, 64)
             return piece until minOf(total, piece + count)
@@ -272,22 +280,38 @@ class TorrentSession(context: Context, private val peerLimit: Int,
         /** Expected running time of the video, for the start buffer (see [startBuffer]). */
         runtimeSeconds: Int = 45 * 60): String? = withContext(Dispatchers.IO) {
         initialized.withLock { }
+        // The torrent's hash, not the link: two episodes of a pack can differ by their trackers.
+        val torrentKey = TorrentKeeper.infoHash(magnetUri) ?: magnetUri
         // Already downloading this magnet: reuse its local URL instead of failing.
-        val cacheKey = "$magnetUri#$preferredFileIndex"
+        val cacheKey = "$torrentKey#$preferredFileIndex"
         localUrls[cacheKey]?.let { return@withContext it }
-        // Same season pack, another episode: re-prioritise the running torrent instead of failing.
-        if (magnetUri in activeTorrents && preferredFileIndex >= 0) {
+        // Same season pack, another episode (the session kept by TorrentKeeper): re-prioritise the
+        // running torrent, then wait for its start like a new one; a preloaded start is already there.
+        if (torrentKey in activeTorrents && preferredFileIndex >= 0) {
             val th = torrentHandle ?: return@withContext null
             val count = _availableFiles.value.size
             if (preferredFileIndex < count) try {
+                preloadJob?.cancel(); preloadJob = null
+                startProgress.value = StartProgress(StartProgress.Step.Buffer, 0f, downloadRate(), peakPeersNow(th))
+                // Coming back to an earlier file goes through here again: it is ignored once left.
+                localUrls.keys.removeAll { it.startsWith("$torrentKey#") }
+                // The old playhead's deadlines would compete with the new episode's start.
+                th.clearPieceDeadlines()
+                lastReadPiece = -1
                 th.prioritizeFiles(Array(count) { if (it == preferredFileIndex) Priority.TOP_PRIORITY else Priority.IGNORE })
                 servedFileIndex = preferredFileIndex
-                pieceFor(preferredFileIndex, 0L)?.let { requestStart(th, preferredFileIndex, it) }
-                return@withContext "http://127.0.0.1:${streamServer?.listeningPort ?: 8080}/$preferredFileIndex".also { localUrls[cacheKey] = it }
-            } catch (e: Exception) { }
+                val url = "http://127.0.0.1:${streamServer?.listeningPort ?: 8080}/$preferredFileIndex"
+                val firstPiece = pieceFor(preferredFileIndex, 0L)
+                if (firstPiece != null) {
+                    requestStart(th, preferredFileIndex, firstPiece)
+                    if (requireFirstPiece) awaitStartBuffer(th, preferredFileIndex, firstPiece, runtimeSeconds)
+                }
+                Log.d("TvSamaTorrent", "Same torrent, file $preferredFileIndex: session reused")
+                return@withContext url.also { localUrls[cacheKey] = it }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         }
-        if (magnetUri in activeTorrents || sessionHandle == null) return@withContext null
-        activeTorrents.add(magnetUri)
+        if (torrentKey in activeTorrents || sessionHandle == null) return@withContext null
+        activeTorrents.add(torrentKey)
 
         try {
             val ec = error_code()
@@ -402,6 +426,54 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     }
 
     @Volatile var servedFileIndex: Int = 0
+
+    @Volatile private var preloadJob: Job? = null
+    @Volatile private var preloadedFile = -1
+
+    /**
+     * Prochain épisode du même pack : dès que l'épisode en cours est téléchargé à [threshold] et que
+     * l'appareil n'est pas chargé ([busy]), le début de [fileIndex] (en-tête, fin du fichier, quelques
+     * secondes) est demandé en priorité basse. Le fichier en cours garde la priorité haute : le
+     * préchargement ne prend que la bande passante qui reste.
+     */
+    fun preloadWhenReady(fileIndex: Int, runtimeSeconds: Int, threshold: Float, busy: () -> Boolean) {
+        if (background || fileIndex == preloadedFile || fileIndex == servedFileIndex) return
+        if (preloadJob?.isActive == true) return
+        preloadJob = scope.launch {
+            while (state.value == TorrentState.Downloading && torrentHandle != null) {
+                val (have, size) = fileProgress(servedFileIndex) ?: (0L to 0L)
+                if (preloadReady(have, size, threshold) && !runCatching(busy).getOrDefault(true)) {
+                    if (preload(fileIndex, runtimeSeconds)) preloadedFile = fileIndex
+                    break
+                }
+                kotlinx.coroutines.delay(5_000)
+            }
+        }
+    }
+
+    private fun preload(fileIndex: Int, runtimeSeconds: Int): Boolean = try {
+        val th = torrentHandle
+        val file = _availableFiles.value.firstOrNull { it.index == fileIndex }
+        val current = _availableFiles.value.firstOrNull { it.index == servedFileIndex }
+        val info = th?.torrentFile()
+        if (th == null || file == null || current == null || info == null || file.size <= 0) false
+        else {
+            val first = pieceFor(fileIndex, 0L)
+            val last = pieceFor(fileIndex, file.size - 1)
+            val currentFirst = pieceFor(servedFileIndex, 0L)
+            val currentLast = pieceFor(servedFileIndex, (current.size - 1).coerceAtLeast(0))
+            if (first == null || last == null || currentFirst == null || currentLast == null) false
+            else {
+                val mp4 = Regex("(?i)\\.(mp4|m4v|mov)$").containsMatchIn(file.path)
+                val bufferEnd = pieceFor(fileIndex, startBuffer(file.size, runtimeSeconds, peakRate) - 1) ?: first
+                val (head, tail) = startPieces(first, last, info.pieceLength(), file.size, mp4)
+                val pieces = preloadPieces(first, bufferEnd, head, tail, currentFirst..currentLast).filterNot(th::havePiece)
+                for (piece in pieces) th.piecePriority(piece, Priority.LOW)
+                Log.d("TvSamaTorrent", "Préchargement du fichier $fileIndex : ${pieces.size} morceaux en priorité basse")
+                true
+            }
+        }
+    } catch (_: Exception) { false }
 
     private fun peakPeersNow(th: org.libtorrent4j.TorrentHandle): Int = try { th.status().numPeers() } catch (_: Exception) { 0 }
     private fun notePeers(th: org.libtorrent4j.TorrentHandle) { peakPeers = maxOf(peakPeers, peakPeersNow(th)) }
@@ -563,6 +635,7 @@ class TorrentSession(context: Context, private val peerLimit: Int,
     fun downloadRate(): Long = try { torrentHandle?.status()?.downloadRate()?.toLong() ?: 0L } catch (_: Exception) { 0L }
 
     fun stopSession() {
+        preloadJob?.cancel(); preloadJob = null
         learnRate()
         activeTorrents.clear()
         localUrls.clear()

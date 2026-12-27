@@ -196,7 +196,7 @@ internal object SeriesSpecials {
 
     data class Link(val imdb: String, val season: Int, val episode: Int, val film: Anime)
 
-    private fun day(value: String?) = runCatching { java.time.LocalDate.parse(value.orEmpty().take(10)) }.getOrNull()
+    private fun day(value: String?) = isoDay(value?.take(10))
 
     private fun titles(item: Anime) = (listOf(item.title) + item.aliases + item.localizedTitles.values).map(CatalogIdentity::title).filter(String::isNotBlank)
 

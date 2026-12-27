@@ -55,9 +55,11 @@ fun main(args: Array<String>) {
     System.setProperty("file.encoding", "UTF-8")
     System.setProperty("skiko.renderApi", System.getProperty("skiko.renderApi") ?: if (Paths.isWindows()) "DIRECT3D" else "OPENGL")
     Paths.root()
+    IconExport.windowIcon // starts making the window icon on its own thread
     Paths.portableDir()?.let(fr.nekotv.PortableUpdate::cleanUp)
     CrashReports.install()
     DesktopJournal.install()
+    UiWatchdog.install()
     SystemTrust.install() // avant toute connexion HTTPS
     NativeLibraries.install()
     DesktopRuntime.versionName = fr.nekotv.BuildConfig.VERSION_NAME
@@ -87,6 +89,13 @@ fun main(args: Array<String>) {
         val fullscreen by DesktopRuntime.fullscreen
         val pip by DesktopRuntime.pictureInPicture
         val title by DesktopRuntime.title
+        // Ready in the background (see IconExport.windowIcon): the window does not wait for it.
+        var windowIcon by remember { mutableStateOf<androidx.compose.ui.graphics.painter.Painter?>(null) }
+        LaunchedEffect(Unit) {
+            val image = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { IconExport.windowIcon.get() }.getOrNull() }
+                ?: return@LaunchedEffect
+            windowIcon = androidx.compose.ui.graphics.painter.BitmapPainter(image.toComposeImageBitmap())
+        }
         var userFullscreen by remember { mutableStateOf(false) }
         var placementBeforePip by remember { mutableStateOf<WindowPlacement?>(null) }
         // F11 is the viewer's choice and lasts until F11 again: leaving the player's full screen (its
@@ -109,9 +118,11 @@ fun main(args: Array<String>) {
             onCloseRequest = { activity?.let { DesktopRuntime.finish(it) } ?: exitApplication() },
             state = state,
             title = title,
-            icon = remember { androidx.compose.ui.graphics.painter.BitmapPainter(IconExport.image(256).toComposeImageBitmap()) },
+            icon = windowIcon,
             alwaysOnTop = pip,
         ) {
+            // Once the first frames are drawn: which renderer the PC really gave (see RenderCheck).
+            LaunchedEffect(window) { delay(4_000); runCatching { RenderCheck.report(window) } }
             DisposableEffect(window) {
                 DesktopRuntime.minimizer = { state.isMinimized = true }
                 DesktopIntegration.attach(window)

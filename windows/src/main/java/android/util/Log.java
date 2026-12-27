@@ -30,10 +30,29 @@ public final class Log {
     public static int wtf(String tag, String msg) { return println(ASSERT, tag, msg); }
     public static int wtf(String tag, String msg, Throwable tr) { return println(ASSERT, tag, withThrowable(msg, tr)); }
     public static boolean isLoggable(String tag, int level) { return level >= (QUIET ? WARN : VERBOSE); }
+    /** Frames kept per exception (and per « Caused by ») in the journal: the place it failed, not the whole call chain. */
+    private static final int FRAMES = 6;
     public static String getStackTraceString(Throwable tr) {
         if (tr == null) return "";
         java.io.StringWriter sw = new java.io.StringWriter();
         tr.printStackTrace(new java.io.PrintWriter(sw));
-        return sw.toString();
+        return shorten(sw.toString());
+    }
+    /** A network error repeated by every provider wrote 60 lines each time; a few frames are enough to read it. */
+    public static String shorten(String trace) {
+        StringBuilder out = new StringBuilder();
+        int frames = 0, skipped = 0;
+        for (String line : trace.split("\n")) {
+            String trimmed = line.trim();
+            boolean frame = trimmed.startsWith("at ") || trimmed.startsWith("... ");
+            if (frame && frames >= FRAMES) { if (trimmed.startsWith("at ")) skipped++; continue; }
+            if (!frame) {
+                if (skipped > 0) out.append("\t… ").append(skipped).append(" autres\n");
+                frames = 0; skipped = 0;
+            } else frames++;
+            out.append(line).append('\n');
+        }
+        if (skipped > 0) out.append("\t… ").append(skipped).append(" autres\n");
+        return out.toString();
     }
 }

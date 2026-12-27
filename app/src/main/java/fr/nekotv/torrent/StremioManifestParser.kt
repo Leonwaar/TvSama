@@ -347,6 +347,7 @@ class StremioManifestParser(private val context: android.content.Context?) {
             val root = JsonParser.parseString(json).asJsonObject
             val streamsArray = root.getAsJsonArray("streams") ?: return emptyList()
             val sources = mutableListOf<VideoSource>()
+            var rejected = 0
 
             for (i in 0 until streamsArray.size()) {
                 try {
@@ -368,7 +369,10 @@ class StremioManifestParser(private val context: android.content.Context?) {
                     val seeders = Regex("👤\\s*([0-9]+)").find(title)?.groupValues?.get(1)?.toIntOrNull() ?: -1
                     val sizeBytes = sizeBytes(title)
                     val offered = versions(title, videoHash, includeVo)
-                    crashLog("Torrentio", "${title.lineSequence().first().take(90)} → ${offered.joinToString { "${it.first}${if (it.second) "" else "?"}" }.ifBlank { "rejeté" }}", null)
+                    // Only the kept ones, one line each; the others are counted (a search lists hundreds,
+                    // which pushed every other entry out of Diagnostics and kept the disk busy on the PC).
+                    if (offered.isEmpty()) { rejected++; continue }
+                    crashLog("Torrentio", "${title.lineSequence().first().take(90)} → ${offered.joinToString { "${it.first}${if (it.second) "" else "?"}" }}", null)
                     for ((language, confirmed) in offered) {
                         sources.add(
                             VideoSource(
@@ -388,12 +392,12 @@ class StremioManifestParser(private val context: android.content.Context?) {
                             )
                         )
                     }
-                    // Si aucune piste VF/VO n'est détectée, le torrent est rejeté
                 } catch (_: Exception) {
                     // Ignore les entrées JSON invalides plutôt que de faire planter tout le parsing
                     continue
                 }
             }
+            if (rejected > 0) crashLog("Torrentio", "$rejected torrent(s) écarté(s) : langue non confirmée", null)
 
             sources
         } catch (_: Exception) {

@@ -43,10 +43,16 @@ class RequestManager internal constructor() {
                 .readTimeout(20, TimeUnit.SECONDS)
                 .build()
         }
-        val memory = object : android.util.LruCache<String, Bitmap>(96 * 1024 * 1024) {
+        /** Decoded pictures kept in memory: an eighth of Java's room, between 32 and 128 MB. */
+        val memory = object : android.util.LruCache<String, Bitmap>(memoryBudget(Runtime.getRuntime().maxMemory())) {
             override fun sizeOf(key: String, value: Bitmap) = value.byteCount
         }
-        val pool = Executors.newFixedThreadPool(4) { Thread(it, "tvsama-images").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } }
+        /** Decoders: half the cores, two to four, below the interface's priority so scrolling stays smooth. */
+        val pool = Executors.newFixedThreadPool(decoders(Runtime.getRuntime().availableProcessors())) {
+            Thread(it, "tvsama-images").apply { isDaemon = true; priority = Thread.MIN_PRIORITY + 1 }
+        }
+        internal fun memoryBudget(maxHeap: Long): Int = (maxHeap / 8).coerceIn(32L shl 20, 128L shl 20).toInt()
+        internal fun decoders(cores: Int): Int = (cores / 2).coerceIn(2, 4)
         val running = ConcurrentHashMap<CustomTarget<*>, Future<*>>()
     }
 
@@ -108,10 +114,11 @@ class RequestBuilder<T> internal constructor(private val manager: RequestManager
         val scale = if (w > 0 && h > 0) maxOf(w.toFloat() / image.width, h.toFloat() / image.height).coerceAtMost(1f) else 1f
         val tw = (image.width * scale).toInt().coerceAtLeast(1)
         val th = (image.height * scale).toInt().coerceAtLeast(1)
-        if (tw == image.width && th == image.height) return Bitmap.fromImageBitmap(androidx.compose.ui.graphics.asComposeImageBitmapCompat(image))
+        // Toujours décodée ici, même à sa taille : une image encodée rendue telle quelle n'était
+        // décodée qu'au moment de son premier dessin, sur le fil de l'interface (saccade au défilement).
         val surface = Surface.makeRasterN32Premul(tw, th)
         surface.canvas.drawImageRect(image, Rect.makeWH(image.width.toFloat(), image.height.toFloat()), Rect.makeWH(tw.toFloat(), th.toFloat()),
-            org.jetbrains.skia.SamplingMode.MITCHELL, Paint(), true)
+            if (tw == image.width && th == image.height) org.jetbrains.skia.SamplingMode.DEFAULT else org.jetbrains.skia.SamplingMode.MITCHELL, Paint(), true)
         val scaled = surface.makeImageSnapshot()
         surface.close(); image.close()
         return Bitmap.fromImageBitmap(androidx.compose.ui.graphics.asComposeImageBitmapCompat(scaled))

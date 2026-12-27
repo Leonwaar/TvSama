@@ -94,6 +94,20 @@ object JcefWeb : DesktopWeb.Factory {
      * (Ubuntu par défaut), il choisissait Wayland : il ne pouvait plus se loger dans la fenêtre
      * cachée de TvSama et ouvrait ses pages dans des fenêtres à lui, blanches ou visibles.
      */
+    /**
+     * Chromium ne sert qu'à valider un site et capter un flux : une page publicitaire pleine de cadres
+     * ouvrait un processus d'affichage par site (100 Mo et un cœur chacun), et ses mises à jour de
+     * composants tournaient en fond. Deux processus au plus, un seul et une mémoire de page bornée
+     * sur un PC modeste.
+     */
+    internal fun resourceArgs(lowEnd: Boolean): List<String> = buildList {
+        add("--renderer-process-limit=${if (lowEnd) 1 else 2}")
+        add("--disable-component-update")
+        add("--disable-background-networking")
+        add("--disable-extensions")
+        if (lowEnd) add("--js-flags=--max-old-space-size=256")
+    }
+
     internal fun platformArgs(windows: Boolean): List<String> = if (windows) emptyList() else listOf("--ozone-platform=x11")
 
     private fun build(): CefApp {
@@ -129,6 +143,7 @@ object JcefWeb : DesktopWeb.Factory {
             // Pages hors écran (capture, essais) : pas ralenties comme un onglet en arrière-plan.
             "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows")
         builder.addJcefArgs(*platformArgs(Paths.isWindows()).toTypedArray())
+        builder.addJcefArgs(*resourceArgs(runCatching { android.app.ActivityManager().isLowRamDevice }.getOrDefault(false)).toTypedArray())
         System.getProperty("tvsama.web.args")?.split(' ', ',')?.filter { it.isNotBlank() }?.let { builder.addJcefArgs(*it.toTypedArray()) }
         return builder.build()
     }

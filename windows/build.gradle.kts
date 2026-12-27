@@ -488,6 +488,13 @@ val windowsRuntime by tasks.registering(Exec::class) {
             "java.xml", "java.management", "java.scripting", "jdk.management", "jdk.unsupported", "jdk.crypto.ec", "jdk.crypto.cryptoki",
             "jdk.charsets", "jdk.localedata", "jdk.zipfs", "jdk.accessibility", "jdk.net", "java.security.jgss", "jdk.httpserver").joinToString(","),
         "--include-locales=fr,en", "--strip-debug", "--no-header-files", "--no-man-pages", "--compress=2", "--output", output.absolutePath)
+    // Archive des classes de Java (CDS, bin/server/classes.jsa) : jlink ne la crée pas pour un autre
+    // système. Sans elle, chaque lancement relit et vérifie les classes du JDK une à une (près d'une
+    // seconde de démarrage sur un PC modeste). Créée par le Java de Windows lui-même (Wine hors Windows).
+    doLast {
+        project.exec { windowsTool(output.resolve("bin/java.exe").absolutePath, "-Xshare:dump"); isIgnoreExitValue = true }
+        if (!output.resolve("bin/server/classes.jsa").isFile) logger.warn("Archive CDS absente : TvSama démarrera un peu plus lentement")
+    }
 }
 
 /**
@@ -551,6 +558,9 @@ val windowsImageTask = tasks.register("windowsImage") {
             appendLine("java-options=-Djpackage.app-version=$appVersionName")
             appendLine("java-options=-Xmx1g")
             appendLine("java-options=-XX:+UseSerialGC")
+            // Le Direct3D de Java2D ne sert pas : Compose dessine avec le sien (Skia). Son initialisation
+            // bloquait l'interface au lancement (2 s sans pilote graphique, sous une machine virtuelle).
+            appendLine("java-options=-Dsun.java2d.d3d=false")
             appendLine("java-options=-Dfile.encoding=UTF-8")
             appendLine("java-options=-Dtvsama.vlc=\$APPDIR\\..\\vlc")
             appendLine("java-options=-Dcompose.application.resources.dir=\$APPDIR\\resources")
@@ -648,7 +658,9 @@ val linuxRuntime by tasks.registering(Exec::class) {
         "--add-modules", listOf("java.base", "java.desktop", "java.logging", "java.naming", "java.net.http", "java.prefs", "java.sql",
             "java.xml", "java.management", "java.scripting", "jdk.management", "jdk.unsupported", "jdk.crypto.ec", "jdk.crypto.cryptoki",
             "jdk.charsets", "jdk.localedata", "jdk.zipfs", "jdk.accessibility", "jdk.net", "java.security.jgss", "jdk.httpserver").joinToString(","),
-        "--include-locales=fr,en", "--strip-debug", "--no-header-files", "--no-man-pages", "--compress=2", "--output", output.absolutePath)
+        // --generate-cds-archive : archive des classes de Java (voir windowsRuntime), même système ici.
+        "--include-locales=fr,en", "--strip-debug", "--no-header-files", "--no-man-pages", "--compress=2", "--generate-cds-archive",
+        "--output", output.absolutePath)
 }
 
 val linuxVlc by tasks.registering(Exec::class) {

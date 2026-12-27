@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Bureau : préchargement de l'épisode suivant. Le début du flux (liste HLS et premier segment, ou
- * les 2 premiers Mo d'un fichier) est demandé à l'avance par le client réseau de l'application,
+ * les premiers Mo d'un fichier) est demandé à l'avance par le client réseau de l'application,
  * dont le cache disque sert ensuite la lecture.
  */
 internal object PlaybackCache {
@@ -21,6 +21,8 @@ internal object PlaybackCache {
 
     suspend fun prefetch(context: Context, source: VideoSource) = withContext(Dispatchers.IO) {
         if (source.mimeType == VIDRIFT_MIME_TYPE || !canPrefetch(context) || isOfflinePlayback(source)) return@withContext
+        // A PC has the room for 10–15 s of 1080p; a modest one (see ActivityManager) the first 2 MB.
+        val ahead = (if (LowResourceDevice.isLowResource(context)) 2L else 8L) * 1024 * 1024
         val route = MediaNetwork.factory(source).desktopRoute()
         fun get(url: String, length: Long = -1): okhttp3.Response =
             route.client.newCall(route.request(DataSpec.Builder().setUri(url).setLength(length).build())).execute()
@@ -37,10 +39,10 @@ internal object PlaybackCache {
                 if (!text.contains("#EXT-X-ENDLIST")) return@runCatching // Never cache a moving live window.
                 val segment = text.lines().firstOrNull { it.isNotBlank() && !it.startsWith("#") } ?: return@runCatching
                 currentCoroutineContext().ensureActive()
-                get(java.net.URI(url).resolve(segment.trim()).toString(), 2 * 1024 * 1024L).use { it.body?.bytes() }
+                get(java.net.URI(url).resolve(segment.trim()).toString(), ahead).use { it.body?.bytes() }
             } else if (source.url.substringBefore('?').endsWith(".mp4", true) || source.mimeType == "video/mp4") {
                 currentCoroutineContext().ensureActive()
-                get(source.url, 2 * 1024 * 1024L).use { it.body?.bytes() }
+                get(source.url, ahead).use { it.body?.bytes() }
             }
         }
     }

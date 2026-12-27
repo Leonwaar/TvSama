@@ -1378,7 +1378,14 @@ private fun TvSamaApp() {
                             try { withTimeoutOrNull(15_000) {
                                 val next = entries[episodeIndex + 1]
                                 val candidates = manager.resolveSources(playingAnime, next, language)
-                                choosePlaybackSource(candidates, chosen, language)?.let { PlaybackCache.prefetch(context, it) }
+                                choosePlaybackSource(candidates, chosen, language)?.let { nextSource ->
+                                    // Same season pack: its start comes through the running torrent once
+                                    // this episode is well along. Other sources: the first megabytes.
+                                    if (nextSource.mimeType == "application/x-bittorrent") fr.nekotv.torrent.TorrentKeeper.planPreload(nextSource.url,
+                                        nextSource.fileIndex, fr.nekotv.torrent.StreamQualityPicker.runtimeSeconds(playingAnime?.tag ?: "Série", playingAnime?.genres.orEmpty()),
+                                        LowResourceDevice.isLowResource(context)) { DeviceLoad.busy(context) }
+                                    else PlaybackCache.prefetch(context, nextSource)
+                                }
                             } }
                             catch (e: CancellationException) { throw e }
                             catch (_: Exception) { }
@@ -1682,7 +1689,8 @@ private fun TvSamaApp() {
                                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
                                 if (shortScreen) item(key = "section:categories", contentType = "categories", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { compactCategories() }
                                 if (page == Page.HOME) {
-                                    if (displayCinemaRows.isNotEmpty()) {
+                                    // Films in cinemas: under « Tous » and « Films » only, not at the top of Séries or Animation.
+                                    if (displayCinemaRows.isNotEmpty() && category in CINEMA_CATEGORIES) {
                                         displayCinemaRows.forEach { row ->
                                             item(key = "section:cinema:${row.title}", contentType = "cinema-row", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                                                 ReleaseCarousel(row.title, row.films, wide, onOpen = { openDetails(it) }, onSeeAll = { showCinemaGrid = true })
@@ -2399,6 +2407,9 @@ private fun PersonalSources(onPlay: (VideoSource) -> Unit) {
         else { entries = entries + "${name.trim()}|${url.trim()}"; prefs.edit().putString("items", entries.joinToString("\n")).apply(); showAdd = false; name = ""; url = ""; error = "" }
     }) { Text("Ajouter") } }, dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Annuler") } })
 }
+
+/** Home categories that show the « Au cinéma » row. */
+internal val CINEMA_CATEGORIES = setOf("Tous", "Films")
 
 /** "season|number" → the first still any copy of that episode carries. */
 internal fun episodeStills(episodes: List<Episode>): Map<String, String> =

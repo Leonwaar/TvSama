@@ -189,12 +189,11 @@ fun DesktopPlayerView(
             false
         }
         .focusable()) {
-        // Image vidéo, ajustée sans déformation.
-        val frame = engine.frame.value
-        val version = engine.frameVersion.longValue
+        // Image vidéo, ajustée sans déformation. Lue pendant le dessin seulement : une nouvelle image
+        // redessine ce Canvas sans recomposer les commandes (25 à 60 fois par seconde sinon).
         Canvas(Modifier.fillMaxSize()) {
-            version.let { }
-            val image = frame ?: return@Canvas
+            engine.frameVersion.longValue
+            val image = engine.frame.value ?: return@Canvas
             val sw = image.width.toFloat(); val sh = image.height.toFloat()
             val aspect = if (engine.videoWidth > 0 && engine.videoHeight > 0) engine.videoWidth.toFloat() / engine.videoHeight else sw / sh
             var dw = this.size.width; var dh = dw / aspect
@@ -293,7 +292,9 @@ fun DesktopPlayerView(
                 Spacer(Modifier.weight(1f))
                 Box {
                     val textTracks = remember(subtitleMenu) { if (subtitleMenu) engine.textTracks() else emptyList() }
-                    val anySelected = remember(subtitleMenu, engine.frameVersion.longValue / 50) { engine.textTracks().any { it.selected } }
+                    // Relue toutes les 50 images : derivedStateOf ne recompose le bouton que si la réponse change.
+                    val trackTick by remember { derivedStateOf { engine.frameVersion.longValue / 50 } }
+                    val anySelected = remember(subtitleMenu, trackTick) { engine.textTracks().any { it.selected } }
                     ControlButton(if (anySelected) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionDisabled, "Sous-titres", 56,
                         enabled = subtitlesAvailable || textTracks.isNotEmpty(), controller = controller) { subtitleMenu = true }
                     PlayerMenu(subtitleMenu, { subtitleMenu = false }) {
@@ -363,4 +364,15 @@ private fun SettingsMenu(engine: VlcEngine, expanded: Boolean, onDismiss: () -> 
             }
         }
     }
+}
+
+/** Position montrée par l'écran du lecteur, relevée quatre fois par seconde. */
+internal object PlayerTicks {
+    /**
+     * Commandes masquées, seuls le compteur de la télécommande et les boutons « Passer » lisent la
+     * position : elle ne change alors qu'à la seconde, au lieu de recomposer l'écran à chaque relevé.
+     * Un saut (changement de position) est montré tout de suite.
+     */
+    fun displayed(current: Long, shown: Long, controlsVisible: Boolean): Long =
+        if (controlsVisible || current / 1_000 != shown / 1_000 || current < shown) current else shown
 }

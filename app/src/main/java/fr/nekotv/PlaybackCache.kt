@@ -31,8 +31,12 @@ internal object PlaybackCache {
             ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     }.getOrDefault(false)
 
+    /** Start of the next episode fetched ahead: about 3 s of 1080p on a projector, 10–15 s elsewhere. */
+    internal fun prefetchBytes(lowResource: Boolean): Long = (if (lowResource) 2L else 8L) * 1024 * 1024
+
     suspend fun prefetch(context: Context, source: VideoSource) = withContext(Dispatchers.IO) {
         if (source.mimeType == VIDRIFT_MIME_TYPE || !canPrefetch(context)) return@withContext
+        val ahead = prefetchBytes(LowResourceDevice.isLowResource(context))
         val factory = factory(context, source)
         val uri = Uri.parse(source.url)
         val hls = uri.path.orEmpty().endsWith(".m3u8", true) || source.mimeType?.contains("mpegurl", true) == true
@@ -52,13 +56,13 @@ internal object PlaybackCache {
             for (item in listOfNotNull(segment.initializationSegment, segment)) {
                 currentCoroutineContext().ensureActive()
                 val target = java.net.URI(media.baseUri).resolve(item.url).toString()
-                val length = if (item.byteRangeLength > 0) minOf(item.byteRangeLength, 2 * 1024 * 1024L) else 2 * 1024 * 1024L
+                val length = if (item.byteRangeLength > 0) minOf(item.byteRangeLength, ahead) else ahead
                 CacheWriter(factory.createDataSource(), DataSpec.Builder().setUri(target)
                     .setPosition(item.byteRangeOffset).setLength(length).build(), null, null).cache()
             }
         } else if (uri.path.orEmpty().endsWith(".mp4", true) || source.mimeType == "video/mp4") {
             currentCoroutineContext().ensureActive()
-            CacheWriter(factory.createDataSource(), DataSpec.Builder().setUri(uri).setLength(2 * 1024 * 1024L).build(), null, null).cache()
+            CacheWriter(factory.createDataSource(), DataSpec.Builder().setUri(uri).setLength(ahead).build(), null, null).cache()
         }
     }
 }
