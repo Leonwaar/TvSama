@@ -48,6 +48,7 @@ fr/nekotv/downloads/LibraryScreen.kt
 
 # --- TvSama : remplacés (lecteur, caméra, Cast, téléchargements Media3) ---
 fr/nekotv/Playback.kt
+fr/nekotv/DeviceKey.kt
 fr/nekotv/TvPlayerView.kt
 fr/nekotv/SegmentTimeBar.kt
 fr/nekotv/AudioLeveler.kt

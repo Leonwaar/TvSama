@@ -1113,13 +1113,22 @@ class StreamFlixProviderManager private constructor() {
         val cacheKey = sourceCacheKey(anime, selected, language)
         if (!refresh) streamCache[cacheKey]?.takeIf { it.second.isNotEmpty() && System.currentTimeMillis() - it.first < 120_000 }
             ?.let { return@withContext rankSources(it.second, language) }
+        // The film's own length (TMDb): sources measured shorter are copies filmed in a cinema.
+        val fullLength = java.util.concurrent.atomic.AtomicLong(filmLengthMs(FilmFacts.complete(anime)))
+        // A release card (TMDb, AlloCiné) already has its TMDb id but neither length nor release dates.
+        val needsFilmFacts = anime.tag == "Film" && anime.runtimeMinutes == null && anime.homeRelease == null &&
+            FilmFacts.complete(anime).let { it.runtimeMinutes == null && it.homeRelease == null }
         val metadataJob = async {
-            if (!limitedToReferences && anime.tmdbId == null && anime.tag in listOf("Film", "Série") && !anime.isLiveContent()) {
+            if (!limitedToReferences && (anime.tmdbId == null || needsFilmFacts) && anime.tag in listOf("Film", "Série") && !anime.isLiveContent()) {
                 try { withTimeoutOrNull(4_000) { enrichWithTmdb(anime) } ?: anime }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { anime }
             } else anime
-        }
+        }.also { job -> launch {
+            val enriched = job.await()
+            FilmFacts.remember(enriched)
+            filmLengthMs(enriched).takeIf { it > 0 && it != fullLength.get() }?.let { fullLength.set(it) }
+        } }
         val subtitlesOn = preferences.getBoolean("subtitles", true)
         val subtitleMutex = Mutex()
         var subtitleResult: List<VideoSubtitle>? = null
@@ -1158,6 +1167,7 @@ class StreamFlixProviderManager private constructor() {
         var lastPublished = emptyList<VideoSource>()
         fun rankedAvailable() = rankSources(available
             .filter { it.language == language }
+            .map { source -> fullLength.get().let { length -> if (length > 0 && source.fullLengthMs != length) source.copy(fullLengthMs = length) else source } }
             .distinctBy { listOf(it.provider, it.url, it.fileIndex, it.language) }, language)
         suspend fun notifySources() {
             if (onPartial != null) callbackLock.withLock {
@@ -1525,17 +1535,19 @@ class StreamFlixProviderManager private constructor() {
      * inside equal ranks.
      */
     internal fun rankSources(sources: List<VideoSource>, requestedLanguage: String? = null) =
-        sources.filterNot { it.url in rejectedShortMedia || (requestedLanguage != null && it.language != requestedLanguage) }.sortedWith(
+        sources.filterNot { it.url in rejectedShortMedia || it.isClip || (requestedLanguage != null && it.language != requestedLanguage) }.sortedWith(
         compareBy<VideoSource> { !it.reachable }
             .thenBy { requestedLanguage != null && it.language != requestedLanguage }
             .thenBy { it.language == "UNKNOWN" }
+            // A complete copy before an unmeasured one, a copy cut before the credits last.
+            .thenBy { it.completeness() }
             .thenBy { reliabilityRank(it) }
             .thenByDescending { qualityScore(it.quality) }
             .thenBy { if (it.latencyMs < 0) Long.MAX_VALUE else it.latencyMs }
             .thenBy { it.provider }).groupBy { it.language == "UNKNOWN" }.values.flatMap { languageGroup ->
         val providers = languageGroup.groupBy { it.provider }.values.toList()
         (0 until (providers.maxOfOrNull { it.size } ?: 0)).flatMap { index -> providers.mapNotNull { it.getOrNull(index) } }
-    }.sortedWith(compareBy<VideoSource> { !it.reachable }.thenBy { reliabilityRank(it) })
+    }.sortedWith(compareBy<VideoSource> { !it.reachable }.thenBy { it.completeness() }.thenBy { reliabilityRank(it) })
     private suspend fun probe(source: VideoSource, live: Boolean = false): VideoSource = withContext(Dispatchers.IO) {
         if (source.url in rejectedShortMedia) return@withContext source.copy(latencyMs = -1, reachable = false)
         val started = System.nanoTime()
@@ -1586,6 +1598,7 @@ internal fun mergeEnrichments(base: Anime, series: Anime, tmdb: Anime): Anime {
         banner = pick { it.banner }, description = pick { it.description }, year = pick { it.year }, genres = pick { it.genres },
         imdbId = pick { it.imdbId }, firstAired = pick { it.firstAired }, lastAired = pick { it.lastAired }, endDate = pick { it.endDate },
         status = pick { it.status }, metadataUrl = pick { it.metadataUrl }, localizedTitles = pick { it.localizedTitles },
+        runtimeMinutes = pick { it.runtimeMinutes }, homeRelease = pick { it.homeRelease },
         aliases = (series.aliases + tmdb.aliases).distinct())
 }
 
@@ -1702,7 +1715,11 @@ data class Anime(val title: String, val tag: String, val episodes: List<Episode>
     val isLive: Boolean = false, val tmdbId: Int? = null, val originalLanguage: String? = null,
     val descriptions: Map<String, String> = emptyMap(),
     /** Language-tagged titles from TMDB/AniList: "fr", "en", "ja", "original", "romaji". */
-    val localizedTitles: Map<String, String> = emptyMap())
+    val localizedTitles: Map<String, String> = emptyMap(),
+    /** Films: length announced by TMDb, to tell a complete copy from one filmed in a cinema. */
+    val runtimeMinutes: Int? = null,
+    /** Films: first digital, disc or TV release anywhere (TMDb); "" when none is announced, null when unknown. */
+    val homeRelease: String? = null)
 data class Episode(val title: String, val description: String, val sources: List<VideoSource>, val id: String = "",
     val number: Int = 1, val seasonNumber: Int = 1, val poster: String = "", val language: String = "UNKNOWN", val introSeason: Int? = null, val introNumber: Int? = null)
 internal fun Anime.firstEpisode(): Episode? = episodes.firstOrNull { it.seasonNumber == 1 && it.number == 1 }
@@ -1714,6 +1731,8 @@ data class VideoSource(val name: String, val url: String, val language: String, 
     val originalLanguage: String? = null, val fileIndex: Int = 0, val seeders: Int = -1,
     /** Torrents: clients still downloading (-1 unknown) and size of the video file in bytes (-1 unknown). */
     val leechers: Int = -1, val sizeBytes: Long = -1,
+    /** HLS: length of the video measured in its playlist (-1 unknown); [fullLengthMs]: the film's own length. */
+    val durationMs: Long = -1, val fullLengthMs: Long = -1,
     /** Torrents: 0–3, how well the swarm and the connection sustain this file (StreamQualityPicker.fit); -1 not rated. */
     val playability: Int = -1)
 

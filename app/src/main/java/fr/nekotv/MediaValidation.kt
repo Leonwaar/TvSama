@@ -56,12 +56,14 @@ internal suspend fun validateLiveSource(source: VideoSource, minimumVodDurationM
                 val bytes = body.byteStream().use { input ->
                     val buffer = ByteArray(limit)
                     var count = 0
+                    var type: String? = null
                     while (count < buffer.size) {
                         val read = input.read(buffer, count, buffer.size - count)
                         if (read < 0) break
                         count += read
                         // Binary media needs only a signature; playlist references need the complete sample.
-                        val type = mediaMimeType(buffer.copyOf(count))
+                        // Signatures sit in the first bytes: no copy of a long playlist on every read.
+                        if (type == null && count <= 8_192) type = mediaMimeType(buffer.copyOf(count))
                         if (type != null && type != "application/x-mpegURL") break
                     }
                     buffer.copyOf(count)
@@ -72,6 +74,7 @@ internal suspend fun validateLiveSource(source: VideoSource, minimumVodDurationM
         val (resolved, bytes) = sample(source.url, 65_536)
         val type = mediaMimeType(bytes) ?: error("Réponse sans format vidéo reconnu")
         var quality = source.quality
+        var durationMs = source.durationMs
         if (type == "application/x-mpegURL") {
             var address = resolved
             var playlist = bytes.toString(Charsets.UTF_8)
@@ -89,9 +92,19 @@ internal suspend fun validateLiveSource(source: VideoSource, minimumVodDurationM
             }
             val media = hlsProbe(playlist, address)
             check(media.variant == null) { "Manifeste HLS récursif" }
-            hlsVodDurationMs(playlist)?.let { duration ->
+            // A two-hour film lists ~1 500 segments: more than the first sample. Its whole playlist
+            // (text only) is read once, to tell a complete copy from one cut before the credits.
+            if (minimumVodDurationMs > 0 && playlist.length >= 60_000 && "#EXT-X-ENDLIST" !in playlist) {
+                val whole = try { sample(address, 1_500_000).second.toString(Charsets.UTF_8) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                if (whole != null && whole.trimStart('\uFEFF').startsWith("#EXTM3U")) playlist = whole
+            }
+            val measured = hlsVodDurationMs(playlist)
+            measured?.let { duration ->
                 check(duration >= minimumVodDurationMs) { "Extrait HLS trop court pour le programme" }
             }
+            durationMs = measured ?: -1
             val segment = media.segment ?: error("Manifeste HLS sans segment")
             media.initialization?.let { check(mediaMimeType(sample(it, 4096).second) == "video/mp4") { "Initialisation MP4 invalide" } }
             val data = sample(segment, 4096).second
@@ -114,7 +127,7 @@ internal suspend fun validateLiveSource(source: VideoSource, minimumVodDurationM
                 }
             }
         }
-        source.copy(mimeType = type, reachable = true, quality = quality)
+        source.copy(mimeType = type, reachable = true, quality = quality, durationMs = durationMs)
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: java.io.IOException) { onFailure(e.javaClass.simpleName + ": " + e.message.orEmpty().replace(Regex("https?://\\S+"), "[adresse]")); null }
     catch (e: IllegalStateException) { onFailure(e.message.orEmpty().replace(Regex("https?://\\S+"), "[adresse]")); null }

@@ -26,6 +26,10 @@ version = appVersionName
 val tmdbReadToken = providers.gradleProperty("tmdbReadToken")
     .orElse(providers.environmentVariable("TMDB_READ_TOKEN")).orElse("").get()
 val updateRepository = providers.gradleProperty("updateRepository").orElse("Leonwaar/TvSama").get()
+// Statistiques d'usage anonymes (UsageStats.kt) : adresse hors dépôt, vide = aucun envoi.
+val statsEndpoint = providers.gradleProperty("statsEndpoint")
+    .orElse(providers.environmentVariable("STATS_ENDPOINT")).orElse("").get().trim()
+    .also { require(it.isEmpty() || Regex("https://[A-Za-z0-9._~:/?&=%-]+").matches(it)) { "statsEndpoint invalide (https://… attendu)" } }
 val localProperties = Properties().apply {
     val f = file("../local.properties")
     if (f.isFile) f.inputStream().use { load(it) }
@@ -251,6 +255,7 @@ abstract class AndroidBridgeTask : DefaultTask() {
             |    const val BUILT_AT_MILLIS = ${v["builtAt"]}L
             |    const val UPDATE_REPOSITORY = "${esc(v["updateRepository"]!!)}"
             |    const val TMDB_READ_TOKEN = "${esc(v["tmdbReadToken"]!!)}"
+            |    const val STATS_ENDPOINT = "${esc(v["statsEndpoint"]!!)}"
             |}
             |""".trimMargin())
         out.resolve("com/streamflixreborn/streamflix/BuildConfig.kt").writeText("""
@@ -292,6 +297,7 @@ val generateAndroidBridge by tasks.registering(AndroidBridgeTask::class) {
         "builtAt" to (providers.gradleProperty("builtAt").orNull ?: System.currentTimeMillis().toString()),
         "updateRepository" to updateRepository,
         "tmdbReadToken" to tmdbReadToken,
+        "statsEndpoint" to statsEndpoint,
         "appLayout" to localProperty("APP_LAYOUT"),
         "tmdbApiKey" to localProperty("TMDB_API_KEY"),
         "subdlApiKey" to localProperty("SUBDL_API_KEY"),

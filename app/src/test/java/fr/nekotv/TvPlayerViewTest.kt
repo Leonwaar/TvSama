@@ -14,6 +14,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class TvPlayerViewTest {
+    @Test fun leLecteurFocaliseNaPasDeVoileBlanc() {
+        // Outside touch mode (remote), Android 8+ draws the dark theme's 20 % white over a focused view.
+        val view = TvPlayerView(RuntimeEnvironment.getApplication())
+        assertFalse(view.defaultFocusHighlightEnabled)
+        assertTrue("Toute autre vue l'a", android.view.View(RuntimeEnvironment.getApplication()).defaultFocusHighlightEnabled)
+    }
     @Test fun remoteOkTogglesPauseAtOnceAndIgnoresKeyRepeat() {
         val context = RuntimeEnvironment.getApplication()
         val player = ExoPlayer.Builder(context).build()

@@ -50,20 +50,21 @@ internal fun RowHeading(title: String, tagline: String, modifier: Modifier = Mod
 @Composable
 internal fun Pill(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(50)
+    // Same box as Action (8 dp corners, 48 dp): « Voir tout » lines up with « Actualiser » above it.
+    val shape = RoundedCornerShape(8.dp)
     val background = when { focused -> Color.White; selected -> Accent; else -> Color(0xFF181818) }
     val foreground = if (focused || selected) Color.Black else Color(0xFFE6E6E6)
     Box(modifier
-        .defaultMinSize(minHeight = 44.dp)
+        .defaultMinSize(minHeight = 48.dp)
         .onFocusChanged { focused = it.isFocused }
         .clip(shape)
         .background(background)
         .border(if (focused) 2.dp else 1.dp, if (focused) Accent else if (selected) Accent else Line, shape)
         .semantics { contentDescription = if (selected) "$label, sélectionné" else label }
         .clickable(onClick = onClick)
-        .padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        .padding(horizontal = 18.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
         Text(label, color = foreground, fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -80,8 +81,8 @@ internal fun ThemeCarousel(row: ThemedCatalog.Row, onOpen: (Anime) -> Unit, onMo
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val count = posterCount(maxWidth, CompactPosters.current)
             val gap = 12.dp
-            val cardWidth = (maxWidth - gap * count) / count
-            WheelLazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(horizontal = 2.dp)) {
+            val cardWidth = posterCardWidth(maxWidth, count, gap)
+            WheelLazyRow(Modifier.bleed(), state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PosterRowPadding) {
                 items(row.items, key = { "${row.title}:${it.id}" }) { item ->
                     PosterCard(item, cardModifier(item).width(cardWidth)) { onOpen(item) }
                 }
@@ -168,10 +169,10 @@ internal fun ThemeGridPage(row: ThemedCatalog.Row, catalog: ThemedCatalog, taste
                 Text("${items.size} titres", color = Muted, fontSize = 13.sp)
             }
         }
-        LazyVerticalGrid(GridCells.Adaptive(posterCell(wide, CompactPosters.current)), state = gridState, modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(bottom = 32.dp)) {
-            gridItems(items, key = { it.id }) { item -> PosterCard(item, cardModifier(item).fillMaxWidth()) { onOpen(item) } }
+        LazyVerticalGrid(GridCells.Adaptive(posterCell(wide, CompactPosters.current)), state = gridState, modifier = Modifier.weight(1f).bleed(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp + PosterInset * 2), verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = PosterBleed, end = PosterBleed, bottom = 32.dp)) {
+            gridItems(items, key = { it.id }) { item -> PosterCard(item, Modifier.bleed(PosterInset).then(cardModifier(item)).fillMaxWidth()) { onOpen(item) } }
             item(key = "grid:more", span = { GridItemSpan(maxLineSpan) }) {
                 MoreFooter(loading, exhausted && onNearEnd == null) { scope.launch { loadNext() }; onNearEnd?.invoke() }
             }
@@ -272,9 +273,9 @@ internal fun MixPage(catalog: ThemedCatalog, taste: Taste, wide: Boolean, local:
             .distinctUntilChanged().collect { if (it && items.isNotEmpty()) load(reset = false) }
     }
 
-    LazyVerticalGrid(GridCells.Adaptive(posterCell(wide, CompactPosters.current)), state = gridState, modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 32.dp)) {
+    LazyVerticalGrid(GridCells.Adaptive(posterCell(wide, CompactPosters.current)), state = gridState, modifier = Modifier.fillMaxSize().bleed(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp + PosterInset * 2), verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = PosterBleed, end = PosterBleed, bottom = 32.dp)) {
         item(key = "mix:header", span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 RowHeading("Mixer", "Combinez vos envies pour trouver le film de la soirée", large = true) {
@@ -320,12 +321,12 @@ internal fun MixPage(catalog: ThemedCatalog, taste: Taste, wide: Boolean, local:
             }
         }
         val split = looseFrom?.coerceAtMost(items.size) ?: items.size
-        gridItems(items.take(split), key = { "mix:${it.id}" }) { item -> PosterCard(item, cardModifier(item).fillMaxWidth()) { onOpen(item) } }
+        gridItems(items.take(split), key = { "mix:${it.id}" }) { item -> PosterCard(item, Modifier.bleed(PosterInset).then(cardModifier(item)).fillMaxWidth()) { onOpen(item) } }
         if (split < items.size) {
             item(key = "mix:close", span = { GridItemSpan(maxLineSpan) }) {
                 RowHeading("Dans le même esprit", "Titres proches de votre mélange", Modifier.padding(top = 10.dp))
             }
-            gridItems(items.drop(split), key = { "mix:${it.id}" }) { item -> PosterCard(item, cardModifier(item).fillMaxWidth()) { onOpen(item) } }
+            gridItems(items.drop(split), key = { "mix:${it.id}" }) { item -> PosterCard(item, Modifier.bleed(PosterInset).then(cardModifier(item)).fillMaxWidth()) { onOpen(item) } }
         }
         if (items.isNotEmpty() && catalog.available) item(key = "mix:more", span = { GridItemSpan(maxLineSpan) }) {
             MoreFooter(loading, exhausted) { scope.launch { load(reset = false) } }
@@ -433,7 +434,7 @@ internal fun SkeletonBar(modifier: Modifier) {
 /** The exact footprint of a PosterCard: 2:3 artwork, a two-line title, the year. */
 @Composable
 internal fun PosterSkeleton(modifier: Modifier = Modifier) {
-    Column(modifier.padding(6.dp)) {
+    Column(modifier.padding(PosterInset)) {
         SkeletonBar(Modifier.fillMaxWidth().aspectRatio(2f / 3f))
         Column(Modifier.padding(top = 12.dp).height(40.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SkeletonBar(Modifier.fillMaxWidth(.85f).height(12.dp))
@@ -459,8 +460,9 @@ internal fun ThemeRowSkeleton(title: String? = null) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val count = posterCount(maxWidth, CompactPosters.current)
             val gap = 12.dp
-            val cardWidth = (maxWidth - gap * count) / count
-            Row(horizontalArrangement = Arrangement.spacedBy(gap), modifier = Modifier.padding(horizontal = 2.dp)) {
+            val cardWidth = posterCardWidth(maxWidth, count, gap)
+            // Placed like the row it stands for (pictures on the page's edges).
+            Row(horizontalArrangement = Arrangement.spacedBy(gap), modifier = Modifier.bleed().padding(PosterRowPadding)) {
                 repeat(kotlin.math.ceil(count).toInt()) { PosterSkeleton(Modifier.width(cardWidth)) }
             }
         }

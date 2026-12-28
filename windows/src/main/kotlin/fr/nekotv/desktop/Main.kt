@@ -54,6 +54,10 @@ private const val TV_HEIGHT_DP = 540f
 fun main(args: Array<String>) {
     System.setProperty("file.encoding", "UTF-8")
     System.setProperty("skiko.renderApi", System.getProperty("skiko.renderApi") ?: if (Paths.isWindows()) "DIRECT3D" else "OPENGL")
+    // The first reading of the PC's memory loads a native library of Java: 2.7 s under Windows
+    // (Wine), on the interface thread at the first frame (LowResourceDevice). Read now, alongside the rest.
+    Thread({ runCatching { android.app.ActivityManager().getMemoryInfo(android.app.ActivityManager.MemoryInfo()) } }, "memory-warmup")
+        .apply { isDaemon = true }.start()
     Paths.root()
     IconExport.windowIcon // starts making the window icon on its own thread
     Paths.portableDir()?.let(fr.nekotv.PortableUpdate::cleanUp)
@@ -104,16 +108,6 @@ fun main(args: Array<String>) {
             if (pip) return@LaunchedEffect
             state.placement = if (WindowFullscreen.full(fullscreen, userFullscreen)) WindowPlacement.Fullscreen else WindowPlacement.Maximized
         }
-        // Image dans l'image : petite fenêtre 16:9 toujours visible en bas à droite de l'écran.
-        LaunchedEffect(pip) {
-            if (pip) {
-                placementBeforePip = state.placement
-                state.placement = WindowPlacement.Floating
-                val screen = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
-                state.size = DpSize(426.dp, 240.dp)
-                state.position = WindowPosition((screen.x + screen.width - 446).dp, (screen.y + screen.height - 260).dp)
-            } else placementBeforePip?.let { state.placement = it; placementBeforePip = null }
-        }
         Window(
             onCloseRequest = { activity?.let { DesktopRuntime.finish(it) } ?: exitApplication() },
             state = state,
@@ -121,6 +115,11 @@ fun main(args: Array<String>) {
             icon = windowIcon,
             alwaysOnTop = pip,
         ) {
+            // Image dans l'image : petite fenêtre 16:9 toujours visible en bas à droite (voir PipWindow).
+            LaunchedEffect(pip) {
+                if (pip) { placementBeforePip = state.placement; PipWindow.enter(window, state) }
+                else placementBeforePip?.let { PipWindow.leave(window, state, it); placementBeforePip = null }
+            }
             // Once the first frames are drawn: which renderer the PC really gave (see RenderCheck).
             LaunchedEffect(window) { delay(4_000); runCatching { RenderCheck.report(window) } }
             DisposableEffect(window) {

@@ -215,6 +215,7 @@ internal fun NativeTvSamaPlayer(
     var sleepRemaining by remember { mutableLongStateOf(0L) }
     var sleepExpired by remember { mutableStateOf(false) }
     var sleepMenu by remember { mutableStateOf(false) }
+    /** The « Sources » panel over the picture. */
     var pairingMenu by remember { mutableStateOf(false) }
     var dimmed by remember { mutableStateOf(false) }
     val dimPreferences = remember(context) { context.getSharedPreferences("tvsama_settings", 0) }
@@ -500,30 +501,18 @@ internal fun NativeTvSamaPlayer(
             onPrevious = previousCallback, onNext = nextCallback, phone = phone, modifier = Modifier.fillMaxSize())
         val showTitle = controlsVisible && !inPip && !live && anime != null && anime.tag in listOf("Série", "Film")
         val topButtons: @Composable RowScope.() -> Unit = {
-            Action("Retour", onClick = onBack)
-            Box {
-                IconAction(R.drawable.ic_sleep_timer, "Minuterie de veille") { sleepMenu = true }
-                androidx.compose.material3.DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
-                    SleepTimer.options.forEach { minutes ->
-                        androidx.compose.material3.DropdownMenuItem(text = { Text(if (minutes < 60) "$minutes min" else "${minutes / 60} h${if (minutes % 60 != 0) " ${minutes % 60} min" else ""}") }, onClick = { setSleep(minutes) })
-                    }
-                    androidx.compose.material3.DropdownMenuItem(text = { Text("Désactiver") }, onClick = { setSleep(0) })
-                }
-            }
-            if (sleepDeadline > 0L && sleepRemaining > 0L) {
-                Text(
-                    text = "${(sleepRemaining / 60_000L) + 1} min",
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                )
-            }
+            // One family of boxes, as in the header: same height, background, edge and focus.
+            IconAction(R.drawable.ic_back, "Retour", Modifier.height(48.dp), label = "Retour", onClick = onBack)
+            PlayerSourcesButton()
+            SleepTimerButton(if (sleepDeadline > 0L) sleepRemaining else 0L, sleepMenu, { sleepMenu = it }, ::setSleep)
             CastRouteButton(Modifier.size(48.dp), onDialogVisibilityChange = { pairingMenu = it })
             if (context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-                androidx.compose.material3.IconButton(onClick = { (context as? android.app.Activity)?.enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build()) }) {
-                    androidx.compose.material3.Icon(painterResource(R.drawable.ic_pip), contentDescription = "Image dans l’image", tint = Color.White)
+                IconAction(R.drawable.ic_pip, "Image dans l’image", Modifier.size(48.dp)) {
+                    (context as? android.app.Activity)?.enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build())
                 }
             }
-            Action(if (isFullscreen) "×" else "⛶") { onToggleFullscreen() }
+            IconAction(if (isFullscreen) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen,
+                if (isFullscreen) "Quitter le plein écran" else "Plein écran", Modifier.size(48.dp)) { onToggleFullscreen() }
         }
         @Composable
         fun PlayerTitle(modifier: Modifier) {

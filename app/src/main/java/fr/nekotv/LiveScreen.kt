@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,6 +20,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.streamflixreborn.streamflix.providers.DirectEvent
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
@@ -139,48 +146,66 @@ fun LiveScreen(tvOnly: Boolean = false, modifier: Modifier = Modifier, onPlay: (
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionTitle(if (tvOnly) "TV française" else "Sport en direct")
         if (!tvOnly) Text(StreamedLive.status, color = Muted)
-        OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(if (tvOnly) "Rechercher une chaîne…" else "Rechercher un direct…") },
-            singleLine = true)
-        Action(if (loading) "Actualisation…" else "Actualiser", enabled = !loading && playing == null) { revision++ }
+        // The search and its refresh on one line, the field taking the room.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(search, { search = it }, modifier = Modifier.weight(1f),
+                placeholder = { Text(if (tvOnly) "Rechercher une chaîne…" else "Rechercher un direct…") },
+                singleLine = true)
+            Action(if (loading) "Actualisation…" else "Actualiser", enabled = !loading && playing == null) { revision++ }
+        }
         if (loading) BusyBar(Modifier.fillMaxWidth())
         if (error.isNotBlank()) Text(error, color = Muted)
         if (calendarError.isNotBlank()) Text(calendarError, color = Muted)
         val visible = filterLiveEvents(events, search)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+        // One card per channel or event; side by side when the screen is wide enough.
+        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Adaptive(360.dp),
+            Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)) {
+            fun line(key: String, content: @Composable () -> Unit) =
+                item(key = key, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { content() }
             val now = System.currentTimeMillis()
             val live = visible.filter { it.isLive }
             val upcoming = visible.filter { !it.isLive && it.startsAt > now }
-            if (search.isNotBlank()) item { Text("${visible.size} résultat${if (visible.size > 1) "s" else ""} pour « ${search.trim()} »", color = Muted) }
-            item { Text("${if (tvOnly) "Chaînes" else "En direct"} (${live.size})", style = MaterialTheme.typography.titleLarge) }
-            if (live.isEmpty()) item { Text(if (search.isNotBlank()) "Aucune chaîne ne correspond à cette recherche." else "Aucune diffusion signalée active par la source.", color = Muted) }
+            if (search.isNotBlank()) line("count") { Text("${visible.size} résultat${if (visible.size > 1) "s" else ""} pour « ${search.trim()} »", color = Muted) }
+            line("live-title") { Text("${if (tvOnly) "Chaînes" else "En direct"} (${live.size})", style = MaterialTheme.typography.titleLarge) }
+            if (live.isEmpty()) line("live-empty") { Text(if (search.isNotBlank()) "Aucune chaîne ne correspond à cette recherche." else "Aucune diffusion signalée active par la source.", color = Muted) }
             items(live, key = { "live:${it.id}" }) { event ->
-                Column(Modifier.fillMaxWidth()) {
-                    Text(event.title); Text(event.competition, color = Muted)
-                    Action(if (playing == event.id) "Chargement…" else "Regarder", Modifier.fillMaxWidth(), enabled = playing == null) {
-                        play(event)
-                    }
-                    Action("Choisir le lecteur", Modifier.fillMaxWidth(), enabled = playing == null) { readerEvent = event }
+                LiveEventCard(event.title, event.competition) {
+                    Action(if (playing == event.id) "Chargement…" else "Regarder", enabled = playing == null) { play(event) }
+                    Action("Lecteurs", Modifier.semantics { contentDescription = "Choisir le lecteur de ${event.title}" }, enabled = playing == null) { readerEvent = event }
                 }
             }
-            if (!tvOnly) item { Text("À venir (${upcoming.size})", style = MaterialTheme.typography.titleLarge) }
-            if (!tvOnly && upcoming.isEmpty()) item { Text("Aucun programme à venir publié.", color = Muted) }
+            if (!tvOnly) line("next-title") { Text("À venir (${upcoming.size})", style = MaterialTheme.typography.titleLarge) }
+            if (!tvOnly && upcoming.isEmpty()) line("next-empty") { Text("Aucun programme à venir publié.", color = Muted) }
             if (!tvOnly) items(upcoming, key = { "next:${it.id}" }) { event ->
                 val active = remember(event.id, reminderRevision) { LiveReminders.has(context, event.id) }
-                Row(Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text(event.title)
-                        Text("${SimpleDateFormat("EEE dd/MM · HH:mm", Locale.FRANCE).format(Date(event.startsAt))} · ${event.competition}", color = Muted)
-                    }
-                    IconButton(onClick = {
+                LiveEventCard(event.title, "${SimpleDateFormat("EEE dd/MM · HH:mm", Locale.FRANCE).format(Date(event.startsAt))} · ${event.competition}") {
+                    IconAction(R.drawable.ic_bell, if (active) "Annuler le rappel" else "Rappel 10 minutes avant", Modifier.size(48.dp),
+                        tint = if (active) Accent else Muted) {
                         if (active) { LiveReminders.cancel(context, event.id); reminderRevision++ }
                         else if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             pending = event; notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else exact(event)
-                    }) { Icon(painterResource(R.drawable.ic_bell), contentDescription = if (active) "Annuler le rappel" else "Rappel 10 minutes avant", tint = if (active) Accent else Muted) }
+                    }
                 }
             }
         }
+    }
+}
+
+/** A channel or an event: its name and line on the left, its buttons on the same line, in a box like the others. */
+@Composable
+private fun LiveEventCard(title: String, detail: String, buttons: @Composable RowScope.() -> Unit) {
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+    Row(Modifier.fillMaxWidth().clip(shape).background(androidx.compose.ui.graphics.Color(0xFF171717))
+        .border(1.dp, Line, shape).padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (detail.isNotBlank()) Text(detail, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        buttons()
     }
 }
 

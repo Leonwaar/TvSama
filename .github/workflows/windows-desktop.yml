@@ -59,6 +59,8 @@ jobs:
         shell: bash
         env:
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          # Statistiques d'usage anonymes : facultatif, aucun envoi sans lui.
+          STATS_ENDPOINT: ${{ secrets.STATS_ENDPOINT }}
         run: ./gradlew -p windows test windowsInstaller windowsPortable "-PwindowsTools=$WINDOWS_TOOLS" --no-daemon
 
       # Lecture d'une vidéo H.264 par le lecteur de TvSama, avec le Java et le VLC de l'exe.

@@ -43,6 +43,8 @@ jobs:
       - name: Tests et AppImage
         env:
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          # Statistiques d'usage anonymes : facultatif, aucun envoi sans lui.
+          STATS_ENDPOINT: ${{ secrets.STATS_ENDPOINT }}
         run: ./gradlew -p windows test linuxAppImage "-PlinuxTools=$LINUX_TOOLS" --no-daemon
 
       # Lecture d'une vidéo H.264 par le lecteur de TvSama, avec le Java et le libVLC de l'AppImage.

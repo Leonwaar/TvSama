@@ -18,10 +18,15 @@ suspend fun enrichWithTmdb(anime: Anime): Anime = withContext(Dispatchers.IO) {
     if (token.isBlank()) return@withContext CinemetaMetadata.enrich(anime)
     try {
         val kind = if (anime.tag == "Film") "movie" else "tv"
-        val search = getJson("/3/search/$kind?query=${Uri.encode(anime.title)}&language=fr-FR&include_adult=false", token)
-        val result = search.optJSONArray("results")?.let { selectTmdbResult(anime, it) } ?: return@withContext anime
-        val id = result.optInt("id").takeIf { it > 0 } ?: return@withContext anime
-        val details = getJson("/3/$kind/$id?language=fr-FR&append_to_response=external_ids,alternative_titles,translations", token)
+        // A card from TMDb itself (release rows) already names its entry: no title search.
+        val id = anime.tmdbId?.takeIf { it > 0 && anime.provider in listOf("TMDB", "AlloCiné") } ?: run {
+            val search = getJson("/3/search/$kind?query=${Uri.encode(anime.title)}&language=fr-FR&include_adult=false", token)
+            val result = search.optJSONArray("results")?.let { selectTmdbResult(anime, it) } ?: return@withContext anime
+            result.optInt("id").takeIf { it > 0 } ?: return@withContext anime
+        }
+        // Films: release dates too, in the same request (home release, see onlyInCinemas).
+        val details = getJson("/3/$kind/$id?language=fr-FR&append_to_response=external_ids,alternative_titles,translations" +
+            if (kind == "movie") ",release_dates" else "", token)
         val dateKey = if (kind == "movie") "release_date" else "first_air_date"
         val firstAired = details.optString(dateKey).takeIf { it.isNotBlank() }
         val lastAired = details.optString("last_air_date").takeIf { it.isNotBlank() }
@@ -55,7 +60,9 @@ suspend fun enrichWithTmdb(anime: Anime): Anime = withContext(Dispatchers.IO) {
             lastAired = anime.lastAired ?: lastAired,
             endDate = anime.endDate ?: lastAired,
             status = anime.status ?: normalizedStatus(details.optString("status")),
-            metadataUrl = anime.metadataUrl ?: "https://www.themoviedb.org/$kind/$id"
+            metadataUrl = anime.metadataUrl ?: "https://www.themoviedb.org/$kind/$id",
+            runtimeMinutes = anime.runtimeMinutes ?: details.optInt("runtime").takeIf { kind == "movie" && it > 0 },
+            homeRelease = if (kind == "movie") firstHomeRelease(details.optJSONObject("release_dates")) ?: anime.homeRelease else anime.homeRelease
             , localizedTitles = anime.localizedTitles.mergeTitles(localized)
             ,aliases = (anime.aliases + listOf("title", "name", "original_title", "original_name").map { details.optString(it) } +
                 details.optJSONObject("alternative_titles")?.let { root -> root.optJSONArray("titles") ?: root.optJSONArray("results") }?.let { array ->
@@ -71,6 +78,22 @@ suspend fun enrichWithTmdb(anime: Anime): Anime = withContext(Dispatchers.IO) {
         // TMDb down or refusing: the same details from Cinemeta rather than a bare card.
         CinemetaMetadata.enrich(anime)
     }
+}
+
+/**
+ * Earliest digital (4), disc (5) or TV (6) release in any country, "yyyy-MM-dd"; "" when TMDb
+ * lists release dates but none of those; null when it lists none at all.
+ */
+internal fun firstHomeRelease(releaseDates: JSONObject?): String? {
+    val countries = releaseDates?.optJSONArray("results") ?: return null
+    if (countries.length() == 0) return null
+    val dates = (0 until countries.length()).flatMap { index ->
+        val entries = countries.optJSONObject(index)?.optJSONArray("release_dates") ?: return@flatMap emptyList()
+        (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
+            .filter { it.optInt("type") in 4..6 }
+            .mapNotNull { it.optString("release_date").take(10).takeIf { date -> date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) } }
+    }
+    return dates.minOrNull() ?: ""
 }
 
 internal fun getJson(path: String, token: String): JSONObject {
@@ -155,9 +178,19 @@ internal suspend fun tmdbReleaseRows(region: String = "FR", language: String = "
                 localizedTitles = mapOf("$language" to title, "original" to item.optString("original_title").ifBlank { title }))
         }
         val rows = CinemaReleaseRanking.partition(items, today, CinemaReleasesManager.MAX_PER_ROW)
+        // Recent films and series everyone talks about, beyond the cinemas: two small requests,
+        // and the cinema rows stand without them.
+        val trending = listOf("movie", "tv").map { kind ->
+            runCatching {
+                val results = getJson("/3/trending/$kind/week?language=$locale", token).optJSONArray("results")
+                (0 until (results?.length() ?: 0)).mapNotNull { results?.optJSONObject(it)?.let { item -> discoverCard(item, kind) } }
+            }.getOrElse { if (it is CancellationException) throw it else emptyList() }
+        }
+        val known = rows.values.flatten().map { CatalogIdentity.title(it.title) }.toSet()
         mapOf("week" to rows[CinemaReleaseRanking.Row.WEEK].orEmpty(),
             "now" to rows[CinemaReleaseRanking.Row.NOW].orEmpty(),
-            "upcoming" to rows[CinemaReleaseRanking.Row.UPCOMING].orEmpty())
+            "upcoming" to rows[CinemaReleaseRanking.Row.UPCOMING].orEmpty(),
+            "recent" to CinemaReleaseRanking.recent(trending[0], trending[1], today, known))
     } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyMap() }
 }
 

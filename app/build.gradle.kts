@@ -15,6 +15,14 @@ val tmdbReadToken = providers.gradleProperty("tmdbReadToken")
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
+// Anonymous usage statistics (UsageStats.kt): the address stays out of the repository, in
+// ~/.gradle/gradle.properties (statsEndpoint=https://…/ping) or STATS_ENDPOINT. Empty: nothing is sent.
+val statsEndpoint = providers.gradleProperty("statsEndpoint")
+    .orElse(providers.environmentVariable("STATS_ENDPOINT"))
+    .orElse("")
+    .get().trim()
+    .also { require(it.isEmpty() || Regex("https://[A-Za-z0-9._~:/?&=%-]+").matches(it)) { "statsEndpoint invalide (https://… attendu)" } }
+
 android {
     namespace = "fr.nekotv"
     compileSdk = 36
@@ -32,11 +40,12 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 23
         targetSdk = 36
-        versionCode = 146
-        versionName = "v2.0.3"
+        versionCode = 147
+        versionName = "v2.0.4"
         buildConfigField("long", "BUILT_AT_MILLIS", "${System.currentTimeMillis()}L")
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("String", "TMDB_READ_TOKEN", "\"$tmdbReadToken\"")
+        buildConfigField("String", "STATS_ENDPOINT", "\"$statsEndpoint\"")
     }
 
     signingConfigs {

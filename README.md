@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v2.0.3-C8F36B?style=flat-square&labelColor=080A0B">
+  <img alt="Version" src="https://img.shields.io/badge/version-v2.0.4-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Android" src="https://img.shields.io/badge/Android%20TV%20%26%20t%C3%A9l%C3%A9phone-6.0%2B-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Plateformes" src="https://img.shields.io/badge/aussi-Windows%20%26%20Linux-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Licence" src="https://img.shields.io/badge/licence-Apache%202.0-C8F36B?style=flat-square&labelColor=080A0B">
@@ -45,7 +45,8 @@ puissant. Sur téléphone, elle sert aussi de télécommande pour la télévisio
 
 ### Catalogue
 - Accueil par catégories : Films, Séries, Animation, TV, Diffusions en direct.
-- **Au cinéma** : les films à l'affiche et les prochaines sorties.
+- **Au cinéma** : les films à l'affiche, quelques sorties récentes dont tout le monde parle
+  (films et nouvelles séries) et les prochaines sorties.
 - **Rien que pour vous** : des suggestions tirées de ce que vous regardez, de Ma liste et
   de vos téléchargements. Les programmes télé et les catalogues régionaux que vous ne
   suivez pas en sont écartés.

@@ -317,6 +317,8 @@ private fun TvSamaApp() {
     var generation by remember { mutableIntStateOf(0) }
     var cinemaError by remember { mutableStateOf("") }
     var cinemaRevision by remember { mutableIntStateOf(0) }
+    // Anonymous usage statistics: time on screen from the lifecycle, a message a minute after, then hourly.
+    TrackUsage()
     var lastCinemaRequest by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     LaunchedEffect(generation, cinemaRevision, page == Page.HOME) {
         if (page != Page.HOME) return@LaunchedEffect
@@ -385,7 +387,9 @@ private fun TvSamaApp() {
     var offlineIndex by remember { mutableIntStateOf(0) }
     var playerControlsVisible by remember { mutableStateOf(true) }
     // Focus dans le bandeau des sources : il reste affiché même quand les commandes se cachent.
-    var sourceStripFocused by remember { mutableStateOf(false) }
+    // The strip of sources above the picture: opened and closed by the player's « Sources » button.
+    var sourceStripOpen by remember { mutableStateOf(false) }
+    val sourcesButtonFocus = remember { FocusRequester() }
     LaunchedEffect(page == Page.PLAYER, selected?.id) {
         val watched = selected
         if (page == Page.PLAYER && watched != null && watched.tag != "Flux personnel") noteTaste(watched, TasteProfile.Signal.WATCH)
@@ -1334,10 +1338,18 @@ private fun TvSamaApp() {
       CompositionLocalProvider(LocalTitleLanguage provides language, ProviderAvailabilityRevision provides providerRevision) {
         if (page == Page.PLAYER && source != null && (pairedHost == null || receivedPlayback || castTarget == "here")) {
             Column(Modifier.fillMaxSize().then(if (inPip) Modifier else Modifier.safeDrawingPadding())) {
-                val sourceStripAllowed = !inPip && !isFullscreen && sources.size > 1
-                LaunchedEffect(sourceStripAllowed) { if (!sourceStripAllowed) sourceStripFocused = false }
-                if (sourceStripAllowed && (playerControlsVisible || sourceStripFocused))
-                    PlayerSourceStrip(sources, source, currentQuality, onFocusInside = { sourceStripFocused = it }) { startPlayback(it) }
+                val sourceStripAllowed = !inPip && sources.size > 1
+                LaunchedEffect(sourceStripAllowed) { if (!sourceStripAllowed) sourceStripOpen = false }
+                val sourceStripShown = sourceStripOpen && sourceStripAllowed
+                // The player's « Sources » button: opens the strip above the picture (in full screen
+                // too) and closes it; closed, the remote goes back to the button.
+                val sourceChoice = remember(sources, source, currentQuality, sourceStripShown) {
+                    PlayerSourceChoice(sources, source, currentQuality, shown = sourceStripShown, show = { open ->
+                        sourceStripOpen = open
+                        if (!open) scope.launch { withFrameNanos { }; runCatching { sourcesButtonFocus.requestFocus() } }
+                    }, button = sourcesButtonFocus) { startPlayback(it) }
+                }
+                PlayerSourcesBar(sourceChoice)
                 // Shown in full screen too: phones always play there and only saw a black picture.
                 if (!inPip && playerError.isNotBlank()) {
                     Text(playerError, color = Color(0xFFFFB4AB), modifier = Modifier.padding(12.dp))
@@ -1354,7 +1366,7 @@ private fun TvSamaApp() {
                 val episodeIndex = entries.indexOfFirst { it.number == playingEpisode?.number && it.seasonNumber == playingEpisode?.seasonNumber }
                 val offlineJob = offlineItems.getOrNull(offlineIndex)?.job?.takeIf { playingAnime?.let(::isOfflineCopy) == true }
                 val offlineNext = if (offlineJob != null && offlineIndex + 1 < offlineItems.size) ({ playDownloaded(offlineItems, offlineIndex + 1) }) else null
-                key(livePlaybackRevision) {
+                key(livePlaybackRevision) { CompositionLocalProvider(LocalPlayerSources provides sourceChoice) {
                     val playbackSource = source!!
                     TvSamaPlayer(source = playbackSource, anime = playingAnime, episode = playingEpisode, title = "${playingAnime?.title.orEmpty()}${playingEpisode?.title?.let { " · $it" }.orEmpty()}", poster = playingAnime?.poster.orEmpty(),
                     onBack = { leavePlayer() },
@@ -1490,7 +1502,7 @@ private fun TvSamaApp() {
                             PlaybackEnd.Next.STAY -> Unit
                         }
                     })
-                }
+                } }
             }
         } else BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             val wide = maxWidth >= 840.dp
@@ -1498,33 +1510,22 @@ private fun TvSamaApp() {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().padding(horizontal = if (wide) 24.dp else 16.dp)) {
                     Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = if (wide) 16.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Action("☰", Modifier.focusRequester(menuButtonFocus).size(48.dp).semantics { contentDescription = "Menu" }) { menuExpanded = !menuExpanded }
-                        Spacer(Modifier.width(if (wide) 20.dp else 8.dp))
-                        Column(if (wide) Modifier else Modifier.weight(1f)) {
-                            Brand(compact = !wide)
-                            MadeBy()
-                        }
+                        // Menu, Rechercher and éclair: one family of boxes (same height, corners, edge and focus).
+                        IconAction(R.drawable.ic_menu, "Menu", Modifier.focusRequester(menuButtonFocus).size(48.dp)) { menuExpanded = !menuExpanded }
+                        Spacer(Modifier.width(if (wide) 20.dp else 10.dp))
+                        BrandLockup(compact = !wide, modifier = if (wide) Modifier else Modifier.weight(1f))
                         if (wide) Spacer(Modifier.weight(1f))
                         if (phone) {
                             IconAction(R.drawable.ic_search, "Rechercher", Modifier.size(48.dp)) { navigate(Page.SEARCH) }
                         } else if (wide) {
-                            androidx.compose.material3.OutlinedButton(onClick = { navigate(Page.SEARCH) },
-                                contentPadding = PaddingValues(horizontal = 10.dp), modifier = Modifier.height(48.dp)) {
-                                Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Rechercher", maxLines = 1)
-                            }
+                            IconAction(R.drawable.ic_search, "Rechercher", Modifier.height(48.dp), label = "Rechercher") { navigate(Page.SEARCH) }
                         }
                         Spacer(Modifier.width(8.dp))
                         if (pairedHost != null) IconAction(R.drawable.ic_pairing_bolt, "Ouvrir la télécommande", Modifier.size(48.dp), tint = Accent) { navigate(Page.REMOTE) }
                         else CastRouteButton(Modifier.size(48.dp))
                     }
-                    if (!wide && !phone) androidx.compose.material3.OutlinedButton(onClick = { navigate(Page.SEARCH) },
-                        contentPadding = PaddingValues(horizontal = 10.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                        Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Rechercher", maxLines = 1)
-                    }
+                    if (!wide && !phone) IconAction(R.drawable.ic_search, "Rechercher", Modifier.fillMaxWidth().height(48.dp),
+                        label = "Rechercher") { navigate(Page.SEARCH) }
                     if (!wide && menuExpanded) NavPillRow(page, pairedHost != null, menuFocus) { navigate(it); menuExpanded = false }
 
                     when (page) {
@@ -1534,10 +1535,10 @@ private fun TvSamaApp() {
                             val keyboard = LocalSoftwareKeyboardController.current
                             val focusManager = LocalFocusManager.current
                             val displayCinemaRows = remember(cinemaRows, featured, taste) {
-                                // One "Au cinéma" row: this week, now showing and coming soon together, without
+                                // One "Au cinéma" row: this week, now showing, a few recent releases and coming soon together, without
                                 // the regional releases the viewer never asked for.
-                                val timeline = cinemaTimeline(cinemaRows).filter { SuggestionGate.allows(it, taste) }
-                                if (timeline.isNotEmpty()) listOf(CinemaRow("Au cinéma", timeline))
+                                val selection = cinemaSelection(cinemaRows) { SuggestionGate.allows(it, taste) }
+                                if (selection.films.isNotEmpty()) listOf(selection)
                                 else if (featured.isNotEmpty()) listOf(CinemaRow("Au cinéma", featured)) else emptyList()
                             }
                             val openedTheme = themeGridRow
@@ -1685,15 +1686,18 @@ private fun TvSamaApp() {
                                 }
                             }
                             LazyVerticalGrid(columns = GridCells.Adaptive(if (compactPosters) { if (wide) 125.dp else 110.dp } else { if (wide) 175.dp else 130.dp }), state = if (page == Page.HOME) homeGridState else searchGridState,
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+                                // Reaches into the margins (the rows inside slide under the page's edges), its sections on the edges.
+                                modifier = Modifier.weight(1f).bleed(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp + PosterInset * 2), verticalArrangement = Arrangement.spacedBy(18.dp),
+                                contentPadding = PaddingValues(start = PosterBleed, end = PosterBleed, bottom = 32.dp)) {
                                 if (shortScreen) item(key = "section:categories", contentType = "categories", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { compactCategories() }
                                 if (page == Page.HOME) {
                                     // Films in cinemas: under « Tous » and « Films » only, not at the top of Séries or Animation.
                                     if (displayCinemaRows.isNotEmpty() && category in CINEMA_CATEGORIES) {
                                         displayCinemaRows.forEach { row ->
                                             item(key = "section:cinema:${row.title}", contentType = "cinema-row", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                                                ReleaseCarousel(row.title, row.films, wide, onOpen = { openDetails(it) }, onSeeAll = { showCinemaGrid = true })
+                                                ReleaseCarousel(row.title, row.films, wide, onOpen = { openDetails(it) }, onSeeAll = { showCinemaGrid = true },
+                                                    badges = row.badges, tagline = cinemaTagline(row))
                                             }
                                         }
                                     } else {
@@ -1750,7 +1754,7 @@ private fun TvSamaApp() {
                                     // One copy per card and year, not one per frame (a new object defeats skipping).
                                     val year = if (SeriesYears.needs(anime)) seriesYears[CatalogIdentity.title(anime.title)] else null
                                     val card = remember(anime, year) { if (year != null) withYear(anime) else anime }
-                                    PosterCard(card, cardModifier(anime), query = if (page == Page.SEARCH) query else "",
+                                    PosterCard(card, Modifier.bleed(PosterInset).then(cardModifier(anime)), query = if (page == Page.SEARCH) query else "",
                                         homonym = SeriesCanon.name(anime.title) in homonyms) {
                                         keyboard?.hide(); focusManager.clearFocus()
                                         if (page == Page.SEARCH && SearchHistoryPolicy.isRecordable(query)) {
@@ -2022,6 +2026,10 @@ private fun TvSamaApp() {
                                     }
                                 }
                                 if (sources.isEmpty() && streamLoading && !launching) item(key = "detail:sources-skeleton") { ButtonsSkeleton(3) }
+                                // A film still in cinemas: say why its copies look bad rather than let it seem random.
+                                cinemaCopyNotice(FilmFacts.complete(anime), sources)?.takeIf { sources.isNotEmpty() }?.let { notice ->
+                                    item(key = "detail:cinema-copies") { Text(notice, color = Muted, fontSize = 13.sp) }
+                                }
                                 items(sources, key = { video -> "${video.provider}|${video.url}|${video.fileIndex}|${video.language}" }) { video ->
                                     Action(sourceLabel(video, language, anime.displayTitle(language) +
                                         (episode?.takeIf { anime.tag == "Série" }?.let { " S${it.seasonNumber}E${it.number}" } ?: "")),
@@ -2065,9 +2073,10 @@ private fun TvSamaApp() {
                                 Action("‹ Ma liste") { showWatched = false }
                                 SectionTitle("Contenu visionné")
                                 if (watched.isEmpty()) EmptyState("Aucun contenu terminé", "Les films et séries terminés apparaîtront ici.")
-                                LazyVerticalGrid(GridCells.Adaptive(if (compactPosters) 125.dp else 175.dp), Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                                    items(watched, key = { cardKey(it) }) { anime -> PosterCard(anime) { openDetails(anime) } }
+                                LazyVerticalGrid(GridCells.Adaptive(if (compactPosters) 125.dp else 175.dp), Modifier.weight(1f).bleed(),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp + PosterInset * 2), verticalArrangement = Arrangement.spacedBy(18.dp),
+                                    contentPadding = PaddingValues(horizontal = PosterBleed)) {
+                                    items(watched, key = { cardKey(it) }) { anime -> PosterCard(anime, Modifier.bleed(PosterInset)) { openDetails(anime) } }
                                 }
                             } else {
                                 // Title on the left, Reprendre and Contenu visionné on the right.
@@ -2079,9 +2088,9 @@ private fun TvSamaApp() {
                                     }
                                 }
                                 if (favorites.isEmpty()) EmptyState("Votre collection commence ici", "Ouvrez une fiche puis sélectionnez « + Ma liste ».")
-                                LazyVerticalGrid(GridCells.Adaptive(if (compactPosters) 125.dp else 175.dp), Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) { items(favorites) { anime ->
+                                LazyVerticalGrid(GridCells.Adaptive(if (compactPosters) 125.dp else 175.dp), Modifier.weight(1f).bleed(), horizontalArrangement = Arrangement.spacedBy(14.dp + PosterInset * 2), verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(horizontal = PosterBleed)) { items(favorites) { anime ->
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        PosterCard(anime) { openDetails(anime) }
+                                        PosterCard(anime, Modifier.bleed(PosterInset)) { openDetails(anime) }
                                         Action("Retirer", Modifier.fillMaxWidth()) {
                                             library.setFavorite(anime, false)
                                             favorites = playableCards(library.favorites())
@@ -2198,26 +2207,11 @@ private fun TvSamaApp() {
                             .onFocusChanged {
                                 if (it.hasFocus) menuHadFocus = true else if (menuHadFocus) { menuExpanded = false; menuHadFocus = false }
                             }.focusGroup().verticalScroll(rememberScrollState()),
-                        header = {
-                            Column {
-                                Brand()
-                                MadeBy()
-                            }
-                        }) { navigate(it); menuExpanded = false }
+                        header = { BrandLockup() }) { navigate(it); menuExpanded = false }
                 }
             }
         }
       }
-    }
-}
-
-@Composable
-private fun Brand(compact: Boolean = false) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(painterResource(R.drawable.tvsama_brand), contentDescription = null, tint = Color.Unspecified,
-            modifier = Modifier.size(if (compact) 34.dp else 44.dp))
-        Text("TvSama", fontWeight = FontWeight.Black, fontSize = if (compact) 20.sp else 25.sp,
-            color = Color.White, maxLines = 1)
     }
 }
 
@@ -2257,8 +2251,6 @@ private fun FeaturedCarousel(titles: List<Anime>, wide: Boolean, onOpen: (Anime)
                 }
             }
             Text("${pager.currentPage + 1} / ${titles.size}", color = Muted, fontSize = 12.sp)
-            Action("‹", Modifier.semantics { contentDescription = "Affiche précédente" }) { move(-1) }
-            Action("›", Modifier.semantics { contentDescription = "Affiche suivante" }) { move(1) }
         }
     }
 }

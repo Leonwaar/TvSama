@@ -56,8 +56,13 @@ class CinemaReleasesManager(context: Context) {
     private fun Map<String, List<Anime>>.toRows(): List<CinemaRow> = listOf(
         CinemaRow("Cette semaine", this["week"].orEmpty()),
         CinemaRow("À l'affiche", this["now"].orEmpty()),
-        CinemaRow("Prochainement", this["upcoming"].orEmpty())
+        CinemaRow("Prochainement", this["upcoming"].orEmpty()),
+        CinemaRow(RECENT_RELEASES, this["recent"].orEmpty())
     )
 }
 
-data class CinemaRow(val title: String, val films: List<Anime>)
+/** [badges]: card key ([cinemaKey]) → its badge, for the recent releases shown among the cinema films. */
+data class CinemaRow(val title: String, val films: List<Anime>, val badges: Map<String, String> = emptyMap())
+
+/** The films and series out recently, beyond the cinemas (TMDb trends). */
+internal const val RECENT_RELEASES = "Sorties récentes"

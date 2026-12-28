@@ -18,6 +18,10 @@ internal class TvPlayerView @JvmOverloads constructor(context: Context, attrs: a
     private var seekStartedAt = 0L
 
     init {
+        // The player holds the focus whenever the controls are hidden. Android 8 and later then draw
+        // the theme's focus highlight over all of a view without a focused look of its own, outside
+        // touch mode: on a television or a projector, a white veil (the dark theme's 20 %) over the picture.
+        if (android.os.Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
         // Hiding the controls removes the focused button. Without a new owner every remote key is
         // lost until an arrow brings focus back, so the player takes it unless something else has it.
         findViewById<androidx.media3.ui.PlayerControlView>(androidx.media3.ui.R.id.exo_controller)?.apply {

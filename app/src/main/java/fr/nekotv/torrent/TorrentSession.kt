@@ -41,6 +41,12 @@ class TorrentSession(context: Context, private val peerLimit: Int,
         val watching = MutableStateFlow(0)
         /** True while the download queue holds a native session. */
         val downloading = MutableStateFlow(false)
+        /** Native stops still running on [STOPPER]: a new session waits for them (one native session at a time). */
+        val stopping = MutableStateFlow(0)
+        /** The slow native stops, one after the other, off the interface thread. */
+        private val STOPPER = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task, "torrent-stop").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+        }
 
         /** Open public trackers: a magnet that relies on the DHT alone can take a minute to find peers.
          *  Renewed in the background (TrackerList): trackers close over the years. */
@@ -245,6 +251,8 @@ class TorrentSession(context: Context, private val peerLimit: Int,
         job = scope.launch {
             withContext(Dispatchers.IO) {
                 try {
+                    // The previous session may still be closing on its own thread.
+                    withTimeoutOrNull(10_000) { stopping.first { it == 0 } }
                     if (!background) withTimeoutOrNull(5_000) { downloading.first { !it } }
                     sessionManager = SessionManager()
                     // libtorrent 2 maps whole files into memory (mmap) by default: a season pack being
@@ -643,14 +651,27 @@ class TorrentSession(context: Context, private val peerLimit: Int,
         job?.cancel()
         state.value = TorrentState.Stopped
         _availableFiles.value = emptyList()
-        try { streamServer?.stop() } catch (_: Exception) { }
-        streamServer = null
-        try { sessionManager?.stop() } catch (_: Exception) { }
-        sessionManager = null
+        val server = streamServer; streamServer = null
+        val manager = sessionManager; sessionManager = null
         sessionHandle = null
-        if (!background && downloadDirCreated()) deleteInBackground(listOf(downloadDir))
-        if (background) downloading.value = false
-        else if (counted.compareAndSet(true, false)) watching.update { it - 1 }
+        val leftovers = if (!background && downloadDirCreated()) listOf(downloadDir) else emptyList()
+        if (!background && counted.compareAndSet(true, false)) watching.update { it - 1 }
+        // libtorrent waits for its trackers and peers before returning (1.7 s measured): stopSession
+        // runs from onDispose, on the interface thread. The native stop, then the deletion of what was
+        // downloaded (files closed only once it is stopped), go to their own thread, in order; the
+        // next session starts once this one is closed ([stopping]).
+        stopping.update { it + 1 }
+        val queue = background
+        STOPPER.execute {
+            try {
+                try { server?.stop() } catch (_: Exception) { }
+                try { manager?.stop() } catch (_: Exception) { }
+            } finally {
+                if (queue) downloading.value = false
+                stopping.update { it - 1 }
+            }
+            leftovers.forEach { runCatching { it.deleteRecursively() } }
+        }
     }
 }
 

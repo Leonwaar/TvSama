@@ -43,10 +43,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -178,10 +186,10 @@ fun Action(label: String, modifier: Modifier = Modifier, selected: Boolean = fal
         }
         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
         .onFocusChanged { focused = it.isFocused }
-        .clip(RoundedCornerShape(6.dp))
+        .clip(RoundedCornerShape(8.dp))
         .background(background)
         .border(if (focused) 3.dp else if (selected || primary) 2.dp else 1.dp,
-            if (enabled && focused && primary) Accent else if (enabled && focused) Color.White else if (enabled && primary) Accent else if (enabled && selected) Color.White else Line, RoundedCornerShape(6.dp))
+            if (enabled && focused && primary) Accent else if (enabled && focused) Color.White else if (enabled && primary) Accent else if (enabled && selected) Color.White else Line, RoundedCornerShape(8.dp))
         .clickable(interactionSource = interaction, indication = LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
         .padding(horizontal = if (tight) 4.dp else 18.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
         Text(label, color = foreground,
@@ -189,10 +197,11 @@ fun Action(label: String, modifier: Modifier = Modifier, selected: Boolean = fal
     }
 }
 
+/** A square icon button (menu, éclair…); with a [label], the same box widened around icon and text (« Rechercher »). */
 @Composable
 fun IconAction(@androidx.annotation.DrawableRes icon: Int, description: String,
                modifier: Modifier = Modifier, tint: Color = Color.White,
-               iconSize: Dp = 24.dp, onClick: () -> Unit) {
+               iconSize: Dp = 24.dp, label: String? = null, selected: Boolean = false, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val motion = MotionEnabled.current
     val scale by animateFloatAsState(if (focused && motion) 1.06f else 1f,
@@ -203,10 +212,16 @@ fun IconAction(@androidx.annotation.DrawableRes icon: Int, description: String,
         .onFocusChanged { focused = it.isFocused }
         .clip(RoundedCornerShape(8.dp))
         .background(if (focused) Color(0xFF454545) else Color(0xFF171717))
-        .border(if (focused) 3.dp else 1.dp, if (focused) Color.White else Line, RoundedCornerShape(8.dp))
+        // Selected (a strip it opened, a timer it runs): the white edge of a selected Action.
+        .border(if (focused) 3.dp else if (selected) 2.dp else 1.dp, if (focused || selected) Color.White else Line, RoundedCornerShape(8.dp))
         .semantics { contentDescription = description }
-        .clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+        .clickable(role = Role.Button, onClick = onClick)
+        .then(if (label != null) Modifier.padding(horizontal = 14.dp) else Modifier), contentAlignment = Alignment.Center) {
+        if (label == null) Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
     }
 }
 
@@ -307,10 +322,44 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawArtwork(bitmap:
     }
 }
 
+/** Room around a poster's picture inside its card ([PosterCard]): the focus outline is drawn there. */
+internal val PosterInset = 6.dp
+
+/** How far a row or grid of posters reaches into the page margins: the inset, and room for a focused card's enlargement. */
+internal val PosterBleed = 10.dp
+
+/**
+ * Widens a row, grid or card by [by] on each side without moving it: its edges, and its clipping,
+ * reach into the page margins. Rows and grids of posters use it so that the pictures, not the
+ * cards around them, line up with the titles and buttons of the page.
+ *
+ * - a row of posters: `bleed()` with a content padding of [PosterBleed] − [PosterInset];
+ * - a grid: `bleed()` with a content padding of [PosterBleed] (its items stay on the page's edges),
+ *   each poster `bleed(PosterInset)` in its cell, the cells spaced 2 × [PosterInset] more.
+ */
+internal fun Modifier.bleed(by: Dp = PosterBleed): Modifier = layout { measurable, constraints ->
+    if (!constraints.hasBoundedWidth) {
+        val placeable = measurable.measure(constraints)
+        return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+    val extra = by.roundToPx()
+    val width = constraints.maxWidth + 2 * extra
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+}
+
+/** The content padding of a row of posters under [bleed]: the first picture on the page's edge. */
+internal val PosterRowPadding = PaddingValues(horizontal = PosterBleed - PosterInset)
+
+/** Width of a card in a row of [count] posters (a fraction: the next one peeks in), the row under [bleed]. */
+internal fun posterCardWidth(maxWidth: Dp, count: Float, gap: Dp): Dp = (maxWidth + PosterInset * 2 - gap * count) / count
+
 @Composable
 fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", selected: Boolean = false,
     /** Another series of the results bears the same name: its year is part of its title. */
-    homonym: Boolean = false, onClick: () -> Unit) {
+    homonym: Boolean = false,
+    /** A short label beside the F / S square (« Actuellement », « Dans 3 jours »…), same height, in the card. */
+    label: String? = null, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val motion = MotionEnabled.current
     val currentLanguage = LocalTitleLanguage.current
@@ -347,7 +396,7 @@ fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", 
             }
         }
         .clickable(onClick = onClick)
-        .padding(6.dp)) {
+        .padding(PosterInset)) {
         Box {
             Artwork(anime.poster, shown, Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp)))
             val badgeColor = when (anime.tag) {
@@ -356,35 +405,51 @@ fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", 
                 "Animation" -> Violet
                 else -> Color.Transparent
             }
-            if (badgeColor != Color.Transparent) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .size(20.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(badgeColor),
+            if (badgeColor != Color.Transparent || label != null) Row(Modifier.align(Alignment.TopStart).padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (badgeColor != Color.Transparent) Box(
+                    modifier = Modifier.size(20.dp).clip(RoundedCornerShape(5.dp)).background(badgeColor),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        anime.tag.take(1),
-                        color = if (anime.tag == "Film") Color.Black else Ink,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1
-                    )
+                    Text(anime.tag.take(1), color = if (anime.tag == "Film") Color.Black else Ink, style = PosterBadgeText)
+                }
+                if (label != null) Box(
+                    modifier = Modifier.height(20.dp).clip(RoundedCornerShape(5.dp)).background(Accent).padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, color = Ink, style = PosterLabelText, maxLines = 1)
                 }
             }
         }
-        // Always two lines high (minLines), whatever the title: a 40 dp floor was shorter than two
-        // lines, so a two-line title made its card taller, and a row grew and shrank while scrolling.
+        // The year right under the title, and the block always as tall as a two-line title (an empty
+        // two-line text, measured, never drawn): a row never grows or shrinks while scrolling.
         // Plain text when nothing is highlighted: lighter to lay out than an annotated string.
-        if (query.isBlank()) Text(shown, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp))
-        else Text(highlightedTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp))
-        Text(SeriesEditions.period(anime).orEmpty(), color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Layout(content = {
+            if (query.isBlank()) Text(shown, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
+            else Text(highlightedTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
+            Text(SeriesEditions.period(anime).orEmpty(), color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp))
+            Text("", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2)
+        }, modifier = Modifier.padding(top = 10.dp)) { measurables, constraints -> titleAndYear(measurables, constraints) }
+    }
+}
+
+/** The F / S letter: its line exactly the size of the font, so that it sits in the middle of its square. */
+private val PosterBadgeText = TextStyle(fontSize = 11.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None))
+private val PosterLabelText = PosterBadgeText.copy(fontWeight = FontWeight.Medium)
+
+/** [PosterCard]'s title, year and two-line reserve: the year follows the title, the height is the reserve's. */
+private fun MeasureScope.titleAndYear(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+    val (title, year, reserve) = measurables.map { it.measure(loose) }
+    val width = if (constraints.hasBoundedWidth) constraints.maxWidth else maxOf(title.width, year.width)
+    val height = (maxOf(title.height, reserve.height) + year.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+    return layout(width, height) {
+        title.place(0, 0)
+        year.place(0, title.height)
     }
 }
 
@@ -446,8 +511,8 @@ fun CategoryRail(selected: String, firstItemFocus: androidx.compose.ui.focus.Foc
             Box(Modifier.widthIn(min = 80.dp).defaultMinSize(minHeight = 48.dp)
                 .then(if (label == CATEGORY_ITEMS.first().first && firstItemFocus != null) Modifier.focusRequester(firstItemFocus) else Modifier)
                 .onFocusChanged { focused = it.isFocused }
-                .clip(RoundedCornerShape(6.dp)).background(if (selected == label || focused) color else Color.Transparent)
-                .border(if (selected == label || focused) 2.dp else 1.dp, color, RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(8.dp)).background(if (selected == label || focused) color else Color.Transparent)
+                .border(if (selected == label || focused) 2.dp else 1.dp, color, RoundedCornerShape(8.dp))
                 .clickable { onSelected(label) }.padding(horizontal = 14.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
                 Text(label, color = if (selected == label || focused) Ink else Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
             }
