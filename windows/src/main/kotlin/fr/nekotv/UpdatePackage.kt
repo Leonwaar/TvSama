@@ -100,11 +100,12 @@ internal object UpdatePackage {
     }
 
     fun install(context: Context, file: File) {
-        appImage?.let { image -> replacePortable(file, image); return }
+        appImage?.let { image -> replacePortable(file, image); file.delete(); return }
         check(Paths.isWindows()) { "L’installateur ne s’ouvre que sous Windows" }
-        portableDir?.let { dir -> PortableUpdate.start(file, dir); return }
+        portableDir?.let { dir -> android.util.Log.i("TvSama", "Mise à jour : version portable préparée, TvSama se ferme"); PortableUpdate.start(file, dir); return }
         // Inno Setup attend la fermeture de TvSama (CloseApplications), installe sans questions et
         // relance l'application (entrée [Run] sans skipifsilent).
+        android.util.Log.i("TvSama", "Mise à jour : installateur lancé, TvSama se ferme")
         ProcessBuilder(file.absolutePath, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
             "/LOG=${File(Paths.dir("logs"), "update.log").absolutePath}").start()
         DesktopRuntime.post { DesktopRuntime.exitApplication?.invoke() }
@@ -121,8 +122,34 @@ internal object UpdatePackage {
             next.delete()
             throw IllegalStateException("Impossible de remplacer ${exe.name} (dossier protégé ?) : téléchargez la nouvelle version.", e)
         }
+        android.util.Log.i("TvSama", "Mise à jour : ${exe.name} remplacée, relance après la fermeture")
         if (!launch) return
-        ProcessBuilder(exe.absolutePath).directory(exe.parentFile).start()
+        relaunchAfterExit(exe)
         DesktopRuntime.post { DesktopRuntime.exitApplication?.invoke() }
+    }
+
+    /**
+     * Relance [exe] une fois ce TvSama fermé (une minute au plus) : lancée avant, la nouvelle version
+     * trouvait encore pris le port de la télécommande, le profil du navigateur intégré et la session
+     * torrent de l'ancienne. Le petit script est détaché (setsid), n'écrit pas dans la sortie de
+     * l'ancienne version, et ne garde rien de l'environnement de son image, bientôt démontée.
+     */
+    internal fun relaunchAfterExit(exe: File, pid: Long = ProcessHandle.current().pid()): Process =
+        ProcessBuilder(relaunchCommand(exe, pid)).directory(exe.parentFile)
+            .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD)
+            .also { cleanAppImageEnvironment(it.environment()) }
+            .start()
+
+    internal fun relaunchCommand(exe: File, pid: Long, setsid: File? = File("/usr/bin/setsid").takeIf { it.canExecute() }): List<String> =
+        listOfNotNull(setsid?.path) + listOf("/bin/sh", "-c",
+            "i=0; while kill -0 \"$1\" 2>/dev/null && [ \$i -lt 300 ]; do sleep 0.2; i=\$((i+1)); done; exec \"$2\"",
+            "tvsama-relance", pid.toString(), exe.absolutePath)
+
+    /** What the old image's runtime and AppRun put in the environment points into its mount: the new one sets its own. */
+    internal fun cleanAppImageEnvironment(env: MutableMap<String, String>) {
+        listOf("APPIMAGE", "APPDIR", "ARGV0", "OWD", "VLC_PLUGIN_PATH").forEach { env.remove(it) }
+        val libraries = env["LD_LIBRARY_PATH"]?.split(':')?.filter { it.isNotBlank() && "/.mount_" !in it }?.joinToString(":")
+        if (libraries.isNullOrEmpty()) env.remove("LD_LIBRARY_PATH") else env["LD_LIBRARY_PATH"] = libraries
     }
 }

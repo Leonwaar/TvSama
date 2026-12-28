@@ -18,6 +18,17 @@ class UsageStatsTest {
         assertTrue(UsageStats.configured("https://tvsama-stats.exemple.workers.dev/ping"))
     }
 
+    @Test fun niLesBuildsNiLesEssaisNeComptentCommeDesAppareils() {
+        val none = { _: String -> null as String? }
+        assertFalse(UsageStats.automated(none, none, "Xiaomi/mitv/AXSO0:11/user/release-keys"))
+        // GitHub Actions : une machine neuve à chaque build.
+        assertTrue(UsageStats.automated({ if (it == "GITHUB_ACTIONS") "true" else null }, none, ""))
+        assertTrue(UsageStats.automated({ if (it == "CI") "true" else null }, none, ""))
+        assertTrue(UsageStats.automated(none, { if (it == "tvsama.stats") "off" else null }, ""))
+        assertTrue(UsageStats.automated({ if (it == "TVSAMA_STATS") "off" else null }, none, ""))
+        assertTrue(UsageStats.automated(none, none, "robolectric"))
+    }
+
     @Test fun lIdentifiantEstTireUneFoisPuisGarde() {
         var draws = 0
         val draw = { draws++; "nouveau-$draws" }

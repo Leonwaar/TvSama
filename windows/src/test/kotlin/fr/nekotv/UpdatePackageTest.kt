@@ -80,6 +80,35 @@ class UpdatePackageTest {
         dir.deleteRecursively()
     }
 
+    @Test fun laNouvelleAppImageNeDemarreQuApresLaFermetureDeLAncienne() {
+        if (!File("/bin/sh").canExecute()) return
+        val dir = kotlin.io.path.createTempDirectory("relance").toFile()
+        try {
+            val marker = File(dir, "lancée")
+            val exe = File(dir, "TvSama Linux.AppImage").apply {
+                writeText("#!/bin/sh\necho \"${'$'}{APPDIR:-}|${'$'}{LD_LIBRARY_PATH:-}\" > \"${marker.path}\"\n"); setExecutable(true)
+            }
+            val old = ProcessBuilder("sleep", "1.5").start()
+            UpdatePackage.relaunchAfterExit(exe, old.pid())
+            Thread.sleep(700)
+            assertFalse(marker.exists(), "lancée avant la fermeture de l'ancienne version")
+            old.waitFor()
+            val deadline = System.currentTimeMillis() + 5_000
+            while (!marker.exists() && System.currentTimeMillis() < deadline) Thread.sleep(50)
+            assertTrue(marker.exists(), "jamais relancée")
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun lEnvironnementDeLAncienneImageNePassePas() {
+        val env = mutableMapOf("APPIMAGE" to "/home/u/TvSama.AppImage", "APPDIR" to "/tmp/.mount_TvSamaAb12/", "VLC_PLUGIN_PATH" to "/tmp/.mount_TvSamaAb12/vlc/plugins",
+            "LD_LIBRARY_PATH" to "/tmp/.mount_TvSamaAb12/vlc:/tmp/.mount_TvSamaAb12/vlc/lib:/opt/lib", "HOME" to "/home/u")
+        UpdatePackage.cleanAppImageEnvironment(env)
+        kotlin.test.assertEquals(mapOf("LD_LIBRARY_PATH" to "/opt/lib", "HOME" to "/home/u"), env)
+        val only = mutableMapOf("LD_LIBRARY_PATH" to "/tmp/.mount_TvSamaAb12/vlc")
+        UpdatePackage.cleanAppImageEnvironment(only)
+        assertTrue(only.isEmpty())
+    }
+
     private fun exe(vararg extra: String): File {
         val bytes = ByteArray(4096)
         bytes[0] = 'M'.code.toByte(); bytes[1] = 'Z'.code.toByte()

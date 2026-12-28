@@ -20,6 +20,11 @@ class AppUpdatesTest {
     private val date get() = Instant.ofEpochMilli(BuildConfig.BUILT_AT_MILLIS).plusSeconds(3600).toString()
     @Before fun reset() { prefs.edit().clear().commit() }
     private fun release(digest: String = "") = AppRelease("v0.1", "https://github.com/Leonwaar/TvSama/releases/download/v0.1/app.apk", 3, digest, date)
+    @Test fun theCheckAtLaunchComesWithinSecondsNotHalfAMinute() {
+        // 30 s before: the prompt came long after the home screen.
+        assertTrue(AppUpdates.LAUNCH_DELAY_MS <= 5_000)
+    }
+
     @Test fun lowerTagWithLaterPublicationIsOfferedAndCanceledInstallRemainsOffered() {
         assertTrue(AppUpdates.shouldOffer(context, release()))
         prefs.edit().putString("pending_hash", "sha256:other").putString("pending_publication", date).commit()

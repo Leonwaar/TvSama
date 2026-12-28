@@ -61,7 +61,17 @@ internal object UsageStats {
 
     /** Always on in the builds that have an address: no setting (an old « off » left by a previous version is ignored). */
     @Suppress("UNUSED_PARAMETER")
-    fun enabled(context: Context) = configured()
+    fun enabled(context: Context) = configured() && !automated()
+
+    /**
+     * Not a device of someone using TvSama: a build server (GitHub Actions runs the AppImage 90 s
+     * on a new machine at each build, each one counted as a new PC), a unit test, or a trial run
+     * with -Dtvsama.stats=off or TVSAMA_STATS=off (Wine passes the variable to the Windows build).
+     */
+    internal fun automated(env: (String) -> String? = System::getenv, property: (String) -> String? = System::getProperty,
+        fingerprint: String = Build.FINGERPRINT.orEmpty()): Boolean =
+        env("GITHUB_ACTIONS") == "true" || env("CI") == "true" || env("TVSAMA_STATS") == "off" || property("tvsama.stats") == "off" ||
+            fingerprint.startsWith("robolectric")
 
     // ---------------------------------------------------------------- time on screen
 

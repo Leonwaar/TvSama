@@ -26,6 +26,13 @@ import java.net.URL
 
 data class AppRelease(val version: String, val assetUrl: String, val size: Long, val digest: String, val publishedAt: String)
 object AppUpdates {
+    /** The silent check at launch: a moment for the first screen, then one small request (the list of releases). */
+    internal const val LAUNCH_DELAY_MS = 3_000L
+    /** A check at launch that failed (no network yet) is tried again, a few times. */
+    internal const val LAUNCH_RETRY_MS = 60_000L
+    /** What the check at launch found, for this process: an activity recreated (rotation) neither waits nor asks again. */
+    @Volatile internal var launchChecked = false
+    @Volatile internal var launchOffer: AppRelease? = null
     private fun connection(url: String, binary: Boolean = false): HttpURLConnection {
         val target = URL(url)
         check(target.protocol == "https") { "Adresse de mise à jour non sécurisée" }
@@ -97,7 +104,9 @@ object AppUpdates {
         } while (items.length() == 100)
         releases.maxByOrNull { Instant.parse(it.publishedAt) }?.takeIf { shouldOffer(context, it) }
     }
-    suspend fun download(context: Context, release: AppRelease): File = withContext(Dispatchers.IO) {
+    /** Downloads and checks the package; [progress] gets the percentage received (a PC package is 150 MB and more). */
+    suspend fun download(context: Context, release: AppRelease, progress: (Int) -> Unit = {}): File = withContext(Dispatchers.IO) {
+        android.util.Log.i("TvSama", "Mise à jour ${release.version} : téléchargement (${release.size / 1_000_000} Mo)")
         check(release.assetUrl.startsWith("https://github.com/${BuildConfig.UPDATE_REPOSITORY}/releases/download/"))
         check(release.size in 1..500_000_000) { "Taille ${UpdatePackage.NAME} invalide" }
         val directory = File(context.cacheDir, "updates").apply { mkdirs() }
@@ -113,8 +122,13 @@ object AppUpdates {
                     } else {
                         check(conn.responseCode == 200) { "Téléchargement : HTTP ${conn.responseCode}" }
                         conn.inputStream.use { input -> file.outputStream().use { output ->
-                            val buffer = ByteArray(65536); var total = 0L
-                            while (true) { val n = input.read(buffer); if (n < 0) break; total += n; check(total <= release.size) { "${UpdatePackage.NAME} trop volumineux" }; output.write(buffer, 0, n) }
+                            val buffer = ByteArray(65536); var total = 0L; var shown = -1
+                            while (true) {
+                                val n = input.read(buffer); if (n < 0) break
+                                total += n; check(total <= release.size) { "${UpdatePackage.NAME} trop volumineux" }; output.write(buffer, 0, n)
+                                val percent = (total * 100 / release.size).toInt()
+                                if (percent != shown) { shown = percent; progress(percent) }
+                            }
                         } }
                         check(file.length() == release.size) { "Téléchargement incomplet" }
                         downloaded = true
@@ -128,9 +142,13 @@ object AppUpdates {
         UpdatePackage.verify(context, file)
         UpdatePackage.markPending(context.getSharedPreferences("tvsama_updates", Context.MODE_PRIVATE).edit()
             .putString("pending_hash", fingerprint).putString("pending_publication", release.publishedAt)).apply()
+        android.util.Log.i("TvSama", "Mise à jour ${release.version} : ${UpdatePackage.NAME} vérifié")
         file
     }
-    fun install(context: Context, file: File) = UpdatePackage.install(context, file)
+    fun install(context: Context, file: File) {
+        android.util.Log.i("TvSama", "Mise à jour : installation")
+        UpdatePackage.install(context, file)
+    }
 }
 
 @Composable
@@ -144,31 +162,52 @@ fun UpdatePrompt(manual: Boolean = false) {
     var apk by remember { mutableStateOf<File?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(true) }
+    var progress by remember { mutableIntStateOf(-1) }
     LaunchedEffect(revision) {
-        // The silent check at launch waits until the home screen has loaded on slow devices.
-        if (!manual && revision == 0) kotlinx.coroutines.delay(30_000)
+        val atLaunch = !manual && revision == 0
+        if (atLaunch && AppUpdates.launchChecked) { release = AppUpdates.launchOffer; checking = false; return@LaunchedEffect }
+        if (atLaunch) kotlinx.coroutines.delay(AppUpdates.LAUNCH_DELAY_MS)
         checking = true; apk = null; release = null
-        try { release = AppUpdates.latest(context); status = if (release == null) "Application à jour" else "Nouvelle version disponible" }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { status = e.message ?: "Vérification impossible" }
-        finally { checking = false }
+        for (attempt in 1..if (atLaunch) 3 else 1) {
+            checking = true
+            try {
+                release = AppUpdates.latest(context); status = if (release == null) "Application à jour" else "Nouvelle version disponible"
+                if (atLaunch) { AppUpdates.launchChecked = true; AppUpdates.launchOffer = release }
+                break
+            }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                status = e.message ?: "Vérification impossible"
+                android.util.Log.w("TvSama", "Mise à jour : vérification impossible (${e.message})")
+                if (attempt < 3 && atLaunch) { checking = false; kotlinx.coroutines.delay(AppUpdates.LAUNCH_RETRY_MS) }
+            }
+        }
+        checking = false
     }
+    fun later() { release = null; AppUpdates.launchOffer = null }
     if (manual) SettingButtons {
         Action(if (checking) "Vérification…" else "Rechercher une mise à jour", settingWide(), enabled = !checking && !busy) { revision++ }
         Text("${BuildConfig.VERSION_NAME} · ${status.ifBlank { "…" }}", color = Muted, fontSize = 13.sp,
             modifier = androidx.compose.ui.Modifier.padding(top = 14.dp))
     }
-    release?.let { candidate -> AlertDialog(onDismissRequest = { if (!busy) release = null },
+    release?.let { candidate -> AlertDialog(onDismissRequest = { if (!busy) later() },
         title = { Text("Mise à jour ${candidate.version}") },
-        text = { Text(if (busy) "Téléchargement et vérification de l’${UpdatePackage.NAME}…" else if (apk != null) UpdatePackage.READY else "Une nouvelle version de TvSama est disponible." + (status.takeIf { it != "Nouvelle version disponible" }?.let { " $it" } ?: "")) },
+        text = { Text(if (busy) (if (progress in 0..99) "Téléchargement de l’${UpdatePackage.NAME}… $progress %" else "Vérification de l’${UpdatePackage.NAME}…") else if (apk != null) UpdatePackage.READY else "Une nouvelle version de TvSama est disponible." + (status.takeIf { it != "Nouvelle version disponible" }?.let { " $it" } ?: "")) },
         confirmButton = { TextButton(enabled = !busy, onClick = {
             scope.launch {
-                busy = true
-                try { val file = apk ?: AppUpdates.download(context, candidate).also { apk = it }; AppUpdates.install(context, file) }
+                busy = true; progress = -1
+                try {
+                    val file = apk ?: AppUpdates.download(context, candidate) { percent -> scope.launch { progress = percent } }.also { apk = it }
+                    progress = 100
+                    AppUpdates.install(context, file)
+                }
                 catch (e: CancellationException) { throw e }
-                catch (e: Exception) { status = e.message ?: "Échec de la mise à jour"; apk = null }
-                finally { busy = false }
+                catch (e: Exception) {
+                    status = e.message ?: "Échec de la mise à jour"; apk = null
+                    android.util.Log.w("TvSama", "Mise à jour ${candidate.version} : échec (${e.message})")
+                }
+                finally { busy = false; progress = -1 }
             }
         }) { Text(if (apk == null) "Mettre à jour" else "Installer") } },
-        dismissButton = { TextButton(enabled = !busy, onClick = { release = null }) { Text("Plus tard") } }) }
+        dismissButton = { TextButton(enabled = !busy, onClick = { later() }) { Text("Plus tard") } }) }
 }
