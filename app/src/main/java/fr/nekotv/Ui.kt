@@ -377,11 +377,13 @@ fun PosterCard(anime: Anime, modifier: Modifier = Modifier, query: String = "", 
                 }
             }
         }
+        // Always two lines high (minLines), whatever the title: a 40 dp floor was shorter than two
+        // lines, so a two-line title made its card taller, and a row grew and shrank while scrolling.
         // Plain text when nothing is highlighted: lighter to lay out than an annotated string.
-        if (query.isBlank()) Text(shown, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).heightIn(min = 40.dp))
-        else Text(highlightedTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp).heightIn(min = 40.dp))
+        if (query.isBlank()) Text(shown, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp))
+        else Text(highlightedTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp))
         Text(SeriesEditions.period(anime).orEmpty(), color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

@@ -1502,7 +1502,7 @@ private fun TvSamaApp() {
                         Spacer(Modifier.width(if (wide) 20.dp else 8.dp))
                         Column(if (wide) Modifier else Modifier.weight(1f)) {
                             Brand(compact = !wide)
-                            Text("Made by Leon <3", color = Color(0xFFFF79B9), fontSize = 10.sp, maxLines = 1)
+                            MadeBy()
                         }
                         if (wide) Spacer(Modifier.weight(1f))
                         if (phone) {
@@ -2201,7 +2201,7 @@ private fun TvSamaApp() {
                         header = {
                             Column {
                                 Brand()
-                                Text("Made by Leon <3", color = Color(0xFFFF79B9), fontSize = 10.sp, maxLines = 1)
+                                MadeBy()
                             }
                         }) { navigate(it); menuExpanded = false }
                 }

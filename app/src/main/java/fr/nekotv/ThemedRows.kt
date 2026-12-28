@@ -78,7 +78,7 @@ internal fun ThemeCarousel(row: ThemedCatalog.Row, onOpen: (Anime) -> Unit, onMo
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         RowHeading(row.title, row.tagline) { if (showMore) Pill("Voir plus ›", selected = false, onClick = onMore) }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val count = posterCount(maxWidth)
+            val count = posterCount(maxWidth, CompactPosters.current)
             val gap = 12.dp
             val cardWidth = (maxWidth - gap * count) / count
             WheelLazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(horizontal = 2.dp)) {
@@ -168,7 +168,7 @@ internal fun ThemeGridPage(row: ThemedCatalog.Row, catalog: ThemedCatalog, taste
                 Text("${items.size} titres", color = Muted, fontSize = 13.sp)
             }
         }
-        LazyVerticalGrid(GridCells.Adaptive(if (wide) 165.dp else 120.dp), state = gridState, modifier = Modifier.weight(1f),
+        LazyVerticalGrid(GridCells.Adaptive(posterCell(wide, CompactPosters.current)), state = gridState, modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(bottom = 32.dp)) {
             gridItems(items, key = { it.id }) { item -> PosterCard(item, cardModifier(item).fillMaxWidth()) { onOpen(item) } }
@@ -272,7 +272,7 @@ internal fun MixPage(catalog: ThemedCatalog, taste: Taste, wide: Boolean, local:
             .distinctUntilChanged().collect { if (it && items.isNotEmpty()) load(reset = false) }
     }
 
-    LazyVerticalGrid(GridCells.Adaptive(if (wide) 165.dp else 120.dp), state = gridState, modifier = Modifier.fillMaxSize(),
+    LazyVerticalGrid(GridCells.Adaptive(posterCell(wide, CompactPosters.current)), state = gridState, modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(bottom = 32.dp)) {
         item(key = "mix:header", span = { GridItemSpan(maxLineSpan) }) {
@@ -457,7 +457,7 @@ internal fun ThemeRowSkeleton(title: String? = null) {
             SkeletonBar(Modifier.width(96.dp).height(36.dp))
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val count = posterCount(maxWidth)
+            val count = posterCount(maxWidth, CompactPosters.current)
             val gap = 12.dp
             val cardWidth = (maxWidth - gap * count) / count
             Row(horizontalArrangement = Arrangement.spacedBy(gap), modifier = Modifier.padding(horizontal = 2.dp)) {
@@ -485,11 +485,16 @@ internal fun ButtonsSkeleton(count: Int = 3) {
 
 /**
  * Affiches visibles par rangée, avec un début de la suivante pour montrer que la rangée continue.
- * Le bureau (60 % : environ 1550 dp de large) en montre 8 ; la TV (960 dp) 4.
+ * Le bureau (60 % : environ 1550 dp de large) en montre 8 ; la TV (960 dp) 4. « Taille des affiches :
+ * Compact » (réglages) en ajoute environ deux.
  */
-internal fun posterCount(width: androidx.compose.ui.unit.Dp): Float = when {
-    width >= 1450.dp -> 8.4f
-    width >= 1200.dp -> 6.4f
-    width >= 700.dp -> 4.4f
-    else -> 2.6f
+internal fun posterCount(width: androidx.compose.ui.unit.Dp, compact: Boolean = false): Float = when {
+    width >= 1450.dp -> if (compact) 10.4f else 8.4f
+    width >= 1200.dp -> if (compact) 8.4f else 6.4f
+    width >= 700.dp -> if (compact) 5.4f else 4.4f
+    else -> if (compact) 3.4f else 2.6f
 }
+
+/** Smallest poster width of a full page of posters (« Voir plus », Mixer, Au cinéma). Compact: about two more per line. */
+internal fun posterCell(wide: Boolean, compact: Boolean): androidx.compose.ui.unit.Dp =
+    if (compact) { if (wide) 125.dp else 95.dp } else { if (wide) 165.dp else 120.dp }

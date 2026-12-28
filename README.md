@@ -5,9 +5,6 @@
 <p align="center">
   <img alt="Version" src="https://img.shields.io/badge/version-v2.0.3-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Android" src="https://img.shields.io/badge/Android%20TV%20%26%20t%C3%A9l%C3%A9phone-6.0%2B-C8F36B?style=flat-square&labelColor=080A0B">
-  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-C8F36B?style=flat-square&labelColor=080A0B">
-  <img alt="Lecteur" src="https://img.shields.io/badge/lecteur-Media3-C8F36B?style=flat-square&labelColor=080A0B">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-621-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Plateformes" src="https://img.shields.io/badge/aussi-Windows%20%26%20Linux-C8F36B?style=flat-square&labelColor=080A0B">
   <img alt="Licence" src="https://img.shields.io/badge/licence-Apache%202.0-C8F36B?style=flat-square&labelColor=080A0B">
 </p>
@@ -15,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/Leonwaar/TvSama/releases/latest"><b>Télécharger</b></a> ·
   <a href="#fonctionnalités">Fonctionnalités</a> ·
+  <a href="#installer-sur-une-télévision">Installer sur une TV</a> ·
   <a href="#compiler">Compiler</a> ·
   <a href="#structure-du-dépôt">Structure</a>
 </p>
@@ -52,7 +50,7 @@ puissant. Sur téléphone, elle sert aussi de télécommande pour la télévisio
   de vos téléchargements. Les programmes télé et les catalogues régionaux que vous ne
   suivez pas en sont écartés.
 - **Mixer** : combinez ambiance, format, époque, note et durée pour trouver le film de la soirée.
-- 68 fournisseurs intégrés pour les films, les séries et les animés.
+- Des dizaines de fournisseurs intégrés pour les films, les séries et les animés.
 - Les adresses des sites changent souvent : TvSama les retrouve seul (OùStreamer, puis
   AdressesDirect et FMHY en secours) et les vérifie en arrière-plan quand l'application
   est au repos.
@@ -76,7 +74,8 @@ puissant. Sur téléphone, elle sert aussi de télécommande pour la télévisio
 - Saut du générique, épisode suivant automatique, reprise là où vous vous étiez arrêté.
 - Sous-titres français, égaliseur de volume, mise en veille, assombrissement en pause,
   image dans l'image et Chromecast.
-- Sources torrent en option, lues en continu.
+- Sources torrent en option, lues en continu ; l'épisode suivant se précharge quand
+  l'appareil a de la marge.
 
 ### TV en direct
 - Chaînes françaises et événements sportifs, avec un rappel dix minutes avant le début.
@@ -122,10 +121,37 @@ puissant. Sur téléphone, elle sert aussi de télécommande pour la télévisio
 
 ## Installation
 
+### Téléphone ou tablette Android
+
 1. Téléchargez `app-universal-release.apk` depuis les [Releases](https://github.com/Leonwaar/TvSama/releases/latest).
-2. Autorisez l'installation d'applications inconnues sur l'appareil, puis ouvrez l'APK.
+2. Ouvrez le fichier et autorisez l'installation d'applications inconnues quand Android le demande.
 
 Android 6.0 ou plus récent, sur Android TV, box, vidéoprojecteur ou téléphone.
+
+### Installer sur une télévision
+
+Une télévision n'a en général pas de navigateur pour télécharger l'APK. Le plus simple est
+de l'y envoyer depuis un téléphone avec l'application gratuite **Send files to TV**.
+
+1. **Sur la télévision**, installez *Send files to TV* depuis le Google Play Store.
+2. **Sur le téléphone**, installez aussi *Send files to TV*, puis téléchargez
+   `app-universal-release.apk` depuis les [Releases](https://github.com/Leonwaar/TvSama/releases/latest).
+3. Reliez les deux appareils **au même Wi-Fi**.
+4. Ouvrez *Send files to TV* sur la télévision et choisissez **Recevoir** (*Receive*).
+5. Sur le téléphone, choisissez **Envoyer** (*Send*), sélectionnez l'APK téléchargé,
+   puis la télévision dans la liste.
+6. Sur la télévision, ouvrez le fichier reçu, puis **Installer**. La première fois,
+   Android demande d'autoriser *Send files to TV* à installer des applications : acceptez
+   (ou *Paramètres > Préférences de l'appareil > Sécurité et restrictions > Sources inconnues*,
+   selon le modèle).
+7. Lancez TvSama depuis l'écran d'accueil de la télévision. Les mises à jour suivantes
+   s'installent depuis l'application elle-même, sans refaire ces étapes.
+
+Sans Play Store (certains vidéoprojecteurs) : copiez l'APK sur une clé USB, branchez-la
+et ouvrez le fichier avec le gestionnaire de fichiers de l'appareil.
+
+Une fois installé, le téléphone peut aussi servir de télécommande : voir
+[Télécommande sur téléphone](#télécommande-sur-téléphone).
 
 ### Windows
 
@@ -213,16 +239,49 @@ en faites et du respect de la loi de votre pays.
 
 ## Licence
 
-TvSama est distribué sous licence [Apache 2.0](LICENSE) (voir aussi [NOTICE](NOTICE)).
+Le code de TvSama est publié sous licence [Apache 2.0](LICENSE) ; voir aussi [NOTICE](NOTICE).
+
+Les paquets publiés intègrent deux composants sous licence GPL 3.0 : le décodeur FFmpeg de
+Jellyfin dans l'APK, et vlcj dans les versions Windows et Linux. Chaque paquet, pris comme un
+tout, est donc distribué selon les termes de la [GPL 3.0](app/src/main/assets/licenses/GPL-3.0.txt),
+ce que permet la licence Apache 2.0. Ses sources correspondantes sont ce dépôt, à l'étiquette de
+la version, et celles des composants cités dans
+[THIRD-PARTY.txt](app/src/main/assets/licenses/THIRD-PARTY.txt).
+
+La liste complète des composants tiers, avec leurs auteurs, leurs licences et les textes complets,
+est dans [`app/src/main/assets/licenses/`](app/src/main/assets/licenses). Elle est livrée avec
+chaque version : *Réglages > Crédits et licences* dans l'application, dossier `licenses` à côté
+de `TvSama.exe` et dans l'AppImage.
 
 ## Crédits
 
-- Fournisseurs : [StreamFlix Reborn](streamflix/LICENSE), sous licence Apache 2.0.
-- Données : [TMDb](https://www.themoviedb.org) (ce produit utilise l'API TMDb sans être
-  approuvé ni certifié par TMDb), [TVmaze](https://www.tvmaze.com) (CC BY-SA),
-  jeux de données [IMDb](https://developer.imdb.com/non-commercial-datasets/) et
-  [AniList](https://anilist.co).
-- Lecture : [AndroidX Media3](https://developer.android.com/media/media3) sur Android,
-  [libVLC](https://www.videolan.org/vlc/libvlc.html) (LGPL) sous Windows et Linux.
+**Code**
+- Fournisseurs : [Streamflix Reborn](https://github.com/streamflix-reborn2/streamflix)
+  (Apache 2.0), dérivé de Streamflix par Lory-Stan TANASI. Sa licence d'origine est conservée
+  dans [streamflix/LICENSE](streamflix/LICENSE).
+- Lecture : [AndroidX Media3](https://github.com/androidx/media) (Apache 2.0) et le
+  [décodeur FFmpeg de Jellyfin](https://github.com/jellyfin/jellyfin-androidx-media) (GPL 3.0)
+  sur Android ; [libVLC](https://www.videolan.org/vlc/libvlc.html) (LGPL 2.1+) et
+  [vlcj](https://github.com/caprica/vlcj) (GPL 3.0) sous Windows et Linux.
+- Torrents : [libtorrent4j](https://github.com/aldenml/libtorrent4j) (MIT), sur
+  [libtorrent](https://github.com/arvidn/libtorrent) (BSD).
+- Interface : [Jetpack Compose](https://developer.android.com/compose) et
+  [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform) (Apache 2.0),
+  polices Roboto et Noto (SIL OFL 1.1) sur PC.
+- Validation des sites sur PC : [JCEF](https://github.com/chromiumembedded/java-cef) et
+  Chromium (BSD), via [jcefmaven](https://github.com/jcefmaven/jcefmaven) (Apache 2.0).
+- Réseau et analyse : OkHttp, Retrofit (Apache 2.0), jsoup (MIT), Rhino (MPL 2.0), dnsjava (BSD).
 
-<p align="center"><sub>Fait par Leon &lt;3</sub></p>
+**Données**
+- Ce produit utilise l'API TMDB mais n'est ni approuvé ni certifié par TMDB
+  ([themoviedb.org](https://www.themoviedb.org)).
+- Information courtesy of IMDb ([imdb.com](https://www.imdb.com)). Used with permission.
+  ([jeux de données non commerciaux](https://developer.imdb.com/non-commercial-datasets/), usage
+  personnel et non commercial).
+- Séries : [TVmaze](https://www.tvmaze.com), sous licence CC BY-SA 4.0.
+- Animés : [AniList](https://anilist.co).
+- Métadonnées de secours : Cinemeta, de [Stremio](https://www.stremio.com).
+
+Les noms et marques cités appartiennent à leurs propriétaires ; TvSama n'est affilié à aucun d'eux.
+
+<p align="center"><sub>Made by <a href="https://github.com/Leonwaar"><b>Leonwaar</b></a> &lt;3</sub></p>

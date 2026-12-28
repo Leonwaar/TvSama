@@ -144,7 +144,9 @@ internal fun ReleaseCarousel(title: String, films: List<Anime>, wide: Boolean, o
         }
 
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val count = when { maxWidth >= 1450.dp -> 8f; maxWidth >= 1200.dp -> 6f; maxWidth >= 700.dp -> 4f; else -> 2.5f }
+            val compact = CompactPosters.current
+            val count = when { maxWidth >= 1450.dp -> if (compact) 10f else 8f; maxWidth >= 1200.dp -> if (compact) 8f else 6f
+                maxWidth >= 700.dp -> if (compact) 5f else 4f; else -> if (compact) 3.2f else 2.5f }
             val gap = 12.dp; val cardWidth = (maxWidth - gap * (count - 1)) / count
             Box {
                 WheelLazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(horizontal = 2.dp)) {
@@ -199,7 +201,7 @@ internal fun ReleaseGridPage(rows: List<CinemaRow>, wide: Boolean, onBack: () ->
                 Text("${films.size} films", color = Muted, fontSize = 13.sp)
             }
         }
-        LazyVerticalGrid(GridCells.Adaptive(if (wide) 165.dp else 120.dp), state = memory.gridState, modifier = Modifier.weight(1f),
+        LazyVerticalGrid(GridCells.Adaptive(posterCell(wide, CompactPosters.current)), state = memory.gridState, modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(bottom = 32.dp)) {
             fun section(title: String, list: List<Anime>) {

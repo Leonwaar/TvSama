@@ -1,0 +1,144 @@
+TvSama : composants tiers
+=========================
+
+Chaque composant garde sa licence. Les textes complets sont dans ce dossier :
+Apache-2.0.txt, GPL-3.0.txt, GPL-2.0.txt, LGPL-2.1.txt, MPL-2.0.txt, MIT.txt,
+BSD-3-Clause.txt, BSL-1.0.txt et OFL-1.1.txt.
+
+Toutes les versions
+-------------------
+Streamflix Reborn (fournisseurs de catalogues)
+  Copyright 2022 Lory-Stan TANASI ; Copyright 2025 les contributeurs de Streamflix Reborn
+  Apache 2.0 - https://github.com/streamflix-reborn2/streamflix
+Kotlin, kotlinx.coroutines, kotlinx.serialization
+  Copyright JetBrains s.r.o. et les contributeurs de Kotlin
+  Apache 2.0 - https://github.com/JetBrains/kotlin
+Jetpack Compose et AndroidX (Room, Lifecycle, SQLite, Activity, Core...)
+  Copyright The Android Open Source Project
+  Apache 2.0 - https://android.googlesource.com/platform/frameworks/support
+Material Icons
+  Copyright Google LLC
+  Apache 2.0 - https://github.com/google/material-design-icons
+OkHttp, Okio, Retrofit
+  Copyright Square, Inc.
+  Apache 2.0 - https://github.com/square/okhttp - https://github.com/square/retrofit
+Gson
+  Copyright Google LLC
+  Apache 2.0 - https://github.com/google/gson
+ZXing (codes QR)
+  Copyright ZXing authors
+  Apache 2.0 - https://github.com/zxing/zxing
+jsoup
+  Copyright (c) 2009-2025 Jonathan Hedley
+  MIT - https://jsoup.org
+NanoHTTPD
+  Copyright (c) 2012-2016, nanohttpd
+  BSD 3 clauses - https://github.com/NanoHttpd/nanohttpd
+Java-WebSocket
+  Copyright (c) 2010-2020 Nathan Rajlich
+  MIT - https://github.com/TooTallNate/Java-WebSocket
+dnsjava
+  Copyright (c) 1998-2019, Brian Wellington ; Copyright (c) 2005 VeriSign ;
+  Copyright (c) 2019-2023, dnsjava authors
+  BSD 3 clauses - https://github.com/dnsjava/dnsjava
+Rhino (JavaScript)
+  Copyright Mozilla Foundation et les contributeurs de Rhino
+  MPL 2.0 - source : https://github.com/mozilla/rhino
+libtorrent4j (lecture des torrents)
+  Copyright (c) Alden Torres
+  MIT - https://github.com/aldenml/libtorrent4j
+  contient libtorrent, Copyright (c) Arvid Norberg et ses contributeurs,
+  BSD 3 clauses - https://github.com/arvidn/libtorrent ;
+  Boost, Boost Software License 1.0 - https://www.boost.org ;
+  OpenSSL, Apache 2.0 - https://www.openssl.org
+
+Android
+-------
+AndroidX Media3 (ExoPlayer, HLS, DASH, sessions)
+  Copyright The Android Open Source Project
+  Apache 2.0 - https://github.com/androidx/media
+Décodeur FFmpeg pour Media3, de Jellyfin
+  Copyright les contributeurs de Jellyfin
+  GPL 3.0 - source : https://github.com/jellyfin/jellyfin-androidx-media
+  contient FFmpeg, Copyright les développeurs de FFmpeg,
+  LGPL 2.1 ou ultérieure - source : https://ffmpeg.org/download.html
+Glide
+  Copyright 2014 Google, Inc.
+  BSD 2 clauses, avec des parties sous MIT et Apache 2.0 - https://github.com/bumptech/glide
+Cronet (pile réseau de Chromium)
+  Copyright The Chromium Authors
+  BSD 3 clauses - https://chromium.googlesource.com/chromium/src
+Conscrypt
+  Copyright The Android Open Source Project
+  Apache 2.0 - https://github.com/google/conscrypt
+AndroidSVG
+  Copyright Paul LeBeau, Cave Rock Software Ltd.
+  Apache 2.0 - https://github.com/BigBadaboom/androidsvg
+supabase-kt
+  Copyright Jan Tennert
+  MIT - https://github.com/supabase-community/supabase-kt
+Ktor
+  Copyright JetBrains s.r.o.
+  Apache 2.0 - https://github.com/ktorio/ktor
+Material Components for Android, Leanback, WorkManager, Preference, TV Provider
+  Copyright Google LLC et The Android Open Source Project
+  Apache 2.0 - https://github.com/material-components/material-components-android
+Guava, Protocol Buffers
+  Copyright Google LLC
+  Apache 2.0 (Guava), BSD 3 clauses (Protocol Buffers)
+Google Play services (envoi vers Chromecast)
+  Copyright Google LLC
+  Logiciel non libre, sous les conditions du SDK Android et des API Google :
+  https://developer.android.com/studio/terms - https://developers.google.com/terms
+
+Windows et Linux
+----------------
+Compose Multiplatform, Skiko
+  Copyright JetBrains s.r.o. et les auteurs d'AndroidX
+  Apache 2.0 - https://github.com/JetBrains/compose-multiplatform
+Skia (rendu)
+  Copyright Google LLC
+  BSD 3 clauses - https://skia.org
+vlcj
+  Copyright 2009-2025 Caprica Software Limited
+  GPL 3.0 - source : https://github.com/caprica/vlcj
+libVLC et ses modules (VLC 3.0)
+  Copyright VideoLAN et les auteurs de VLC
+  libVLC : LGPL 2.1 ou ultérieure ; certains modules : GPL 2 ou ultérieure
+  source : https://www.videolan.org/vlc/download-sources.html
+  Sous Linux, libVLC et ses bibliothèques (dont FFmpeg) viennent des paquets
+  d'Ubuntu 22.04, dont les sources sont publiées par Ubuntu :
+  https://launchpad.net/ubuntu/+source/vlc - https://launchpad.net/ubuntu/+source/ffmpeg
+JNA
+  Copyright les contributeurs de JNA
+  au choix LGPL 2.1 ou ultérieure, ou Apache 2.0 (Apache 2.0 retenue)
+  https://github.com/java-native-access/jna
+jcefmaven
+  Copyright Fritz Windisch
+  Apache 2.0 - https://github.com/jcefmaven/jcefmaven
+JCEF et Chromium Embedded Framework (validation des sites, téléchargés au premier besoin)
+  Copyright (c) 2008-2013 Marshall A. Greenblatt ; portions Copyright (c) 2006-2009 Google Inc.
+  BSD 3 clauses - https://github.com/chromiumembedded/java-cef
+  Chromium : Copyright The Chromium Authors, BSD 3 clauses ; les licences de
+  ses composants sont listées dans le dossier jcef téléchargé.
+Java (environnement d'exécution, Eclipse Temurin 17 / OpenJDK)
+  Copyright Oracle et/ou ses affiliés, et les contributeurs d'OpenJDK
+  GPL 2.0 avec la Classpath Exception - https://adoptium.net - https://openjdk.org
+  Les notices de chaque module sont dans le dossier runtime/legal du paquet.
+Apache Commons (Codec, IO, Compress)
+  Copyright The Apache Software Foundation
+  Apache 2.0 - https://commons.apache.org
+SLF4J
+  Copyright (c) 2004-2023 QOS.ch
+  MIT - https://www.slf4j.org
+kXML 2
+  Copyright (c) 2002-2007 Stefan Haustein, Oberhausen, Rhld., Germany
+  licence de type MIT - https://kxml.sourceforge.net
+JSON-java (org.json), XmlPull, SQLite
+  domaine public - https://github.com/stleary/JSON-java - https://www.sqlite.org
+Polices Roboto
+  Copyright 2011 The Roboto Project Authors
+  SIL Open Font License 1.1 - https://github.com/googlefonts/roboto-classic
+Polices Noto Sans Symbols, Noto Sans Symbols 2 et Noto Sans Math
+  Copyright 2022 The Noto Project Authors
+  SIL Open Font License 1.1 - https://github.com/notofonts

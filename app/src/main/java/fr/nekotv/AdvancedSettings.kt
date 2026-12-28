@@ -25,6 +25,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -135,19 +155,52 @@ fun AdvancedSettings() {
             dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("Annuler") } },
         )
     }
-    if (showLicenses) {
-        val notice = remember {
-            listOf("licenses/NOTICE.txt", "licenses/streamflix-Apache-2.0.txt").joinToString("\n\n") { path ->
-                context.assets.open(path).bufferedReader().use { it.readText() }
-            }
-        }
-        AlertDialog(
-            onDismissRequest = { showLicenses = false },
-            title = { Text("TvSama · Crédits et licences") },
-            text = { Text(notice, modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { showLicenses = false }) { Text("Fermer") } },
-        )
+    if (showLicenses) LicensesDialog { showLicenses = false }
+}
+
+/**
+ * Credits, third-party components and full licence texts. A lazy list: only the paragraphs on
+ * screen are laid out. With the remote, the list takes the focus and Up/Down scroll it; past
+ * its end, Down goes on to « Fermer ». No focus stop per paragraph.
+ */
+@Composable
+private fun LicensesDialog(onClose: () -> Unit) {
+    val context = LocalContext.current
+    val paragraphs = remember {
+        LicenseTexts.paragraphs { path -> runCatching { context.assets.open(path).bufferedReader().use { it.readText() } }.getOrNull() }
     }
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val focus = remember { FocusRequester() }
+    val step = with(LocalDensity.current) { 160.dp.toPx() }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Crédits et licences") },
+        text = {
+            LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp).focusRequester(focus).focusable()
+                    .semantics { contentDescription = "Crédits et licences, flèches haut et bas pour défiler" }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val distance = when (event.key) {
+                            Key.DirectionDown -> step.takeIf { list.canScrollForward }
+                            Key.DirectionUp -> (-step).takeIf { list.canScrollBackward }
+                            else -> null
+                        } ?: return@onPreviewKeyEvent false
+                        scope.launch { list.animateScrollBy(distance) }
+                        true
+                    }) {
+                items(paragraphs.size) { index ->
+                    val paragraph = paragraphs[index]
+                    if (paragraph.heading) Text(paragraph.text, color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                        modifier = Modifier.padding(top = if (index == 0) 0.dp else 14.dp))
+                    else Text(paragraph.text, color = Color(0xFFD6D6D6), fontSize = 12.sp, lineHeight = 17.sp)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Fermer") } },
+    )
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 }
 
 private fun validateEntry(entry: JSONObject) {

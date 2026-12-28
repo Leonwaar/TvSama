@@ -1,13 +1,45 @@
 TvSama
+Copyright 2026 Leonwaar et les contributeurs de TvSama
+https://github.com/Leonwaar/TvSama
 
-TvSama is a separate application with its own interface and Android package.
-It incorporates the Streamflix Reborn library, distributed under the
-Apache License, Version 2.0 (see streamflix-Apache-2.0.txt).
+Le code source de TvSama est publié sous la licence Apache, version 2.0
+(Apache-2.0.txt). Il est fourni « tel quel », sans garantie d'aucune sorte.
 
-Original Streamflix: Copyright 2022 Lory-Stan TANASI.
-Streamflix Reborn: Copyright 2025 Streamflix Reborn contributors.
-Upstream: https://github.com/streamflix-reborn2/streamflix
+TvSama intègre la bibliothèque de fournisseurs de Streamflix Reborn, adaptée
+pour servir de bibliothèque Android, sous la licence Apache, version 2.0.
+  Streamflix d'origine : Copyright 2022 Lory-Stan TANASI.
+  Streamflix Reborn : Copyright 2025 les contributeurs de Streamflix Reborn.
+  Source : https://github.com/streamflix-reborn2/streamflix
+TvSama fournit sa propre interface, sa navigation et sa lecture. Le code
+d'origine et sa licence sont conservés dans le dossier streamflix du dépôt.
 
-The Streamflix source distributed in this project was adapted for use as an
-Android library. TvSama supplies its own navigation, presentation and playback
-integration. The original source and license remain in the streamflix folder.
+Licence des paquets publiés
+---------------------------
+L'APK Android contient le décodeur FFmpeg de Jellyfin, et les versions Windows
+et Linux contiennent vlcj : ces deux composants sont sous licence GPL,
+version 3. Chaque paquet publié (APK, .exe, archive portable, AppImage), pris
+comme un tout, est donc distribué selon les termes de la GPL version 3
+(GPL-3.0.txt), ce que permet la licence Apache 2.0 du code de TvSama. Les
+sources correspondantes sont celles du dépôt ci-dessus, à l'étiquette de la
+version (par exemple v2.0.3), et celles des composants, dont les adresses sont
+dans THIRD-PARTY.txt.
+
+Données
+-------
+Ce produit utilise l'API TMDB mais n'est ni approuvé ni certifié par TMDB.
+  https://www.themoviedb.org
+Information courtesy of IMDb (https://www.imdb.com). Used with permission.
+  Jeux de données non commerciaux d'IMDb, pour un usage personnel et non
+  commercial : https://developer.imdb.com/non-commercial-datasets/
+Données de séries de TVmaze (https://www.tvmaze.com), sous licence
+  Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0).
+Données d'animés d'AniList (https://anilist.co), par son API publique.
+Métadonnées de secours de Cinemeta, le catalogue de Stremio
+  (https://www.stremio.com).
+
+TvSama n'héberge aucun contenu : il interroge des sites tiers accessibles
+publiquement et lit les flux qu'ils proposent. Les noms et marques cités
+appartiennent à leurs propriétaires ; TvSama n'est affilié à aucun d'eux.
+
+La liste des composants tiers, leurs auteurs et leurs licences est dans
+THIRD-PARTY.txt ; les textes complets des licences sont dans ce dossier.

@@ -206,6 +206,9 @@ object DesktopRuntime {
             }
         }
         if (externalActivityHandler?.invoke(context, intent) == true) return
+        // A web page (ACTION_VIEW http/https): the system's browser, as on Android.
+        val link = intent.data?.toString()
+        if (intent.action == Intent.ACTION_VIEW && fr.nekotv.desktop.DesktopBrowser.canOpen(link)) { fr.nekotv.desktop.DesktopBrowser.open(link!!); return }
         android.util.Log.w("TvSama", "Aucune activité pour $intent")
     }
 
